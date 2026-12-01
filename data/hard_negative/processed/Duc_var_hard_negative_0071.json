@@ -1,0 +1,22 @@
+{
+  "recording_id": "Duc_var_hard_negative_0071",
+  "category": "hard_negative",
+  "label": 0,
+  "sample_rate": 16000,
+  "speaker_id": "Duc",
+  "split": "unassigned",
+  "source_type": "derived",
+  "derived_from": "data/hard_negative/processed/Duc_hard_negative_0023.wav",
+  "note": "Simulated new take from a real recording; keep in the same split as derived_from.",
+  "transform": {
+    "transpose_semitones": 0.0,
+    "time_factor": 0.9573799804878371,
+    "room": "dry",
+    "mic": "laptop",
+    "snr_db": 9.341795777941478,
+    "noise_file": "data/noise/raw/Duc_noise_0005.wav",
+    "noise_offset_s": 7.746,
+    "peak_dbfs": -15.677431069975194
+  },
+  "duration_seconds": 1.41
+}

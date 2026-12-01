@@ -1,0 +1,25 @@
+{
+  "recording_id": "Duc_var_positive_0088",
+  "category": "positive",
+  "label": 1,
+  "sample_rate": 16000,
+  "speaker_id": "Duc",
+  "split": "unassigned",
+  "source_type": "derived",
+  "derived_from": "data/positive/processed/Duc_positive_0062.wav",
+  "note": "Simulated new take from a real recording; keep in the same split as derived_from.",
+  "transform": {
+    "transpose_semitones": 1.3161962377130738,
+    "time_factor": 1.0158926872859775,
+    "room": "medium",
+    "rt60": 0.37466746474277157,
+    "distance": "near",
+    "drr_db": 6.791418690594037,
+    "mic": "laptop",
+    "snr_db": 27.32550900781968,
+    "noise_file": "data/noise/raw/Duc_noise_0008.wav",
+    "noise_offset_s": 70.647,
+    "peak_dbfs": -22.22792165920916
+  },
+  "duration_seconds": 1.53
+}
