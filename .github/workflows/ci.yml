@@ -56,7 +56,7 @@ jobs:
       - name: Set up Python 3.12 and install dependencies (CPU PyTorch)
         run: |
           uv venv --python 3.12
-          uv pip install --index https://download.pytorch.org/whl/cpu -e ".[train]" --group dev
+          uv pip install --index https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match -e ".[train]" --group dev
 
       - name: Run pytest
         run: uv run --no-sync pytest -v
@@ -104,7 +104,7 @@ jobs:
       - name: Smoke test installed CLI
         run: |
           uv venv /tmp/smoke-venv --python 3.12
-          uv pip install --python /tmp/smoke-venv/bin/python --index https://download.pytorch.org/whl/cpu dist/*.whl
+          uv pip install --python /tmp/smoke-venv/bin/python --index https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match dist/*.whl
           /tmp/smoke-venv/bin/gptwake --help
 
       - name: Upload build artifacts
