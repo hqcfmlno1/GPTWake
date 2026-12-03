@@ -416,7 +416,7 @@ class NegativeWindowTests(unittest.TestCase):
         self.assertEqual(len(files), 5)
         self.assertEqual(
             {self.metadata(p)["source"] for p in files},
-            {str(first.relative_to(self.root)), str(second.relative_to(self.root))},
+            {first.relative_to(self.root).as_posix(), second.relative_to(self.root).as_posix()},
         )
         self.assertTrue(all(sf.info(p).frames == 40000 for p in files))
         self.assertTrue(
@@ -453,11 +453,10 @@ class NegativeWindowTests(unittest.TestCase):
         saved = self.ns["process_all_negative_raw"]()
         self.assertEqual(len(saved), 2)
         splits = {self.metadata(p)["source"]: self.metadata(p)["split"] for p in saved}
-        self.assertEqual(splits[str(locked.relative_to(self.root))], "validation")
-        self.assertEqual(splits[str(fresh.relative_to(self.root))], "train")
-        self.assertFalse(
-            any(self.metadata(p)["source"] == str(active.relative_to(self.root)) for p in saved)
-        )
+        self.assertEqual(splits[locked.relative_to(self.root).as_posix()], "validation")
+        self.assertEqual(splits[fresh.relative_to(self.root).as_posix()], "train")
+        active_rel = active.relative_to(self.root).as_posix()
+        self.assertFalse(any(self.metadata(p)["source"] == active_rel for p in saved))
 
     def test_hard_augmentation_can_target_subset_or_all_processed(self):
         sources = [self.source("hard_negative", seconds=1) for _ in range(3)]
