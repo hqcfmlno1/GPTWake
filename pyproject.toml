@@ -16,7 +16,7 @@ dependencies = [
     "scipy>=1.14",
     "sounddevice>=0.5",
     "torch>=2.6",
-    "transformers>=4.48,<5",
+    "transformers>=4.48,<6",
     "typer>=0.15",
     "uvicorn>=0.34",
     "websockets>=13.0",
@@ -34,7 +34,7 @@ train = [
     "tqdm>=4.67",
 ]
 voice = ["keyring>=25.0", "openai[realtime]>=2.0"]
-xlsr = ["accelerate>=1.0", "safetensors>=0.5", "transformers>=4.48,<5"]
+xlsr = ["accelerate>=1.0", "safetensors>=0.5", "transformers>=4.48,<6"]
 
 [dependency-groups]
 dev = [
