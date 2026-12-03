@@ -29,6 +29,7 @@ checkpoints/**
 outputs/**
 !outputs/.gitkeep
 *.pt
+!src/gptwake/assets/*.pt
 *.pth
 *.onnx
 *.safetensors
@@ -38,6 +39,8 @@ AGENTS.md
 # Local Superpowers plans and execution artifacts
 /.superpowers/
 /docs/superpowers/
+/PLAN*.md
+/REPORT_*.md
 
 # Noise recordings stay local
 /data/noise/

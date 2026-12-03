@@ -125,7 +125,7 @@ class HardNegativeWorkflowTests(unittest.TestCase):
         self.ns["negative_aug_button"].click()
         manifests = self.manifests()
         self.assertEqual(len(manifests), 1)
-        self.assertEqual(manifests[0]["processed_source"], str(good.relative_to(self.root)))
+        self.assertEqual(manifests[0]["processed_source"], good.relative_to(self.root).as_posix())
         logs = "".join(e.get("text", "") for e in self.ns["output"].outputs)
         for name in (
             "too_long.wav",

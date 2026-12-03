@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GPTWake Control Panel</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --primary: #10a37f;
+      --primary-hover: #0e8e6f;
+      --danger: #ef4444;
+      --danger-hover: #dc2626;
+      --warn: #f59e0b;
+      --info: #38bdf8;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 28px 16px;
+    }
+
+    .container {
+      max-width: 760px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    header h1 {
+      font-size: 1.5rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    header p {
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .card h2 {
+      font-size: 1.05rem;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 12px;
+    }
+
+    .stat {
+      background: rgba(15, 23, 42, 0.55);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+    }
+
+    .stat-label {
+      font-size: 0.78rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .stat-value {
+      margin-top: 4px;
+      font-size: 0.95rem;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      word-break: break-word;
+    }
+
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+
+    .dot-green { background: var(--primary); box-shadow: 0 0 8px var(--primary); }
+    .dot-yellow { background: var(--warn); }
+    .dot-red { background: var(--danger); }
+    .dot-gray { background: var(--muted); }
+
+    .row {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    input[type="text"] {
+      flex: 1;
+      min-width: 220px;
+      background: #0f172a;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 0.92rem;
+      outline: none;
+    }
+
+    input[type="text"]:focus {
+      border-color: var(--primary);
+    }
+
+    button {
+      border: none;
+      border-radius: 8px;
+      padding: 10px 16px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, opacity 0.15s ease;
+    }
+
+    button:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+
+    .btn-secondary { background: #334155; color: var(--text); }
+    .btn-secondary:hover:not(:disabled) { background: #475569; }
+
+    .btn-danger { background: var(--danger); color: #fff; }
+    .btn-danger:hover:not(:disabled) { background: var(--danger-hover); }
+
+    .meta {
+      font-size: 0.86rem;
+      color: var(--muted);
+      word-break: break-all;
+    }
+
+    .meta code {
+      color: var(--info);
+      background: rgba(15, 23, 42, 0.7);
+      padding: 2px 6px;
+      border-radius: 4px;
+    }
+
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 48px;
+      height: 26px;
+      flex-shrink: 0;
+    }
+
+    .switch input { opacity: 0; width: 0; height: 0; }
+
+    .slider {
+      position: absolute;
+      inset: 0;
+      background: #475569;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+
+    .slider::before {
+      content: "";
+      position: absolute;
+      height: 20px;
+      width: 20px;
+      left: 3px;
+      bottom: 3px;
+      background: #fff;
+      border-radius: 50%;
+      transition: transform 0.2s;
+    }
+
+    input:checked + .slider { background: var(--primary); }
+    input:checked + .slider::before { transform: translateX(22px); }
+
+    #toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: #0f172a;
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 10px 16px;
+      border-radius: 8px;
+      font-size: 0.88rem;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.4);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+    }
+
+    #toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>GPTWake</h1>
+        <p>Bảng điều khiển Wake-Word &amp; ChatGPT Voice Mode</p>
+      </div>
+      <div class="meta" id="daemonMeta">Đang tải trạng thái...</div>
+    </header>
+
+    <section class="card">
+      <h2>Trạng thái hệ thống</h2>
+      <div class="grid">
+        <div class="stat">
+          <div class="stat-label">Daemon</div>
+          <div class="stat-value" id="daemonStatus"><span class="dot dot-gray"></span><span>...</span></div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Wake Engine</div>
+          <div class="stat-value" id="engineStatus"><span class="dot dot-gray"></span><span>...</span></div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Trình duyệt CDP</div>
+          <div class="stat-value" id="browserStatus"><span class="dot dot-gray"></span><span>...</span></div>
+        </div>
+      </div>
+      <div class="meta" id="engineError" style="display:none; color:#fca5a5;"></div>
+      <div class="meta">Lần kích hoạt gần nhất: <span id="lastWake">—</span></div>
+      <div class="row">
+        <button class="btn-primary" id="btnTrigger" onclick="triggerWake()">Test Trigger</button>
+        <button class="btn-danger" id="btnStop" onclick="stopDaemon()">Dừng Daemon</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="row" style="justify-content: space-between;">
+        <h2>Kết nối ChatGPT</h2>
+        <div class="stat-value" id="linkStatus" style="margin-top:0; font-size:0.88rem;">
+          <span class="dot dot-gray"></span><span>Chưa liên kết</span>
+        </div>
+      </div>
+      <p class="meta">
+        Mở trình duyệt dùng profile riêng của GPTWake để đăng nhập ChatGPT một lần duy nhất.
+        Cookies và phiên đăng nhập sẽ được giữ lại cho các lần gọi Voice Mode tự động.
+      </p>
+      <div class="row">
+        <button class="btn-secondary" id="btnLogin" onclick="openLogin()">Đăng nhập ChatGPT</button>
+        <button class="btn-secondary" id="btnRelink" style="display:none;" onclick="relinkAccount()">Liên kết tài khoản mới</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Quản lý Anchor &amp; Phiên chat</h2>
+      <div class="meta">Anchor hiện tại: <code id="currentAnchor">—</code></div>
+      <div class="meta">Phiên chat Default đã ghim: <code id="lastSession">—</code></div>
+      <div class="row">
+        <input type="text" id="anchorInput" placeholder="https://chatgpt.com hoặc https://chatgpt.com/c/..." />
+        <button class="btn-primary" onclick="saveAnchor()">Lưu</button>
+        <button class="btn-secondary" onclick="resetAnchor()">Reset về Default (Phiên mới)</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Cài đặt</h2>
+      <div class="switch-row">
+        <div>
+          <div style="font-weight: 600;">Autostart khi đăng nhập máy</div>
+          <div class="meta">Tự động khởi chạy daemon GPTWake khi mở máy.</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="autostartToggle" onchange="toggleAutostart(this.checked)" />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <hr style="border: none; border-top: 1px solid var(--border);" />
+      <div>
+        <div class="row" style="justify-content: space-between; margin-bottom: 6px;">
+          <div style="font-weight: 600;">Ngưỡng kích hoạt Wake-word (Threshold)</div>
+          <code id="thresholdValue" style="color: var(--info); font-weight: 600;">0.78</code>
+        </div>
+        <div class="meta" style="margin-bottom: 10px;">
+          Thấp hơn = nhạy hơn (dễ kích hoạt nhầm) • Cao hơn = chặt hơn (ít kích hoạt nhầm). Áp dụng ngay không cần khởi động lại daemon.
+        </div>
+        <div class="row">
+          <input
+            type="range"
+            id="thresholdSlider"
+            min="0.50"
+            max="0.99"
+            step="0.01"
+            value="0.78"
+            style="flex: 1; accent-color: var(--primary);"
+            oninput="onThresholdInput(this.value)"
+          />
+          <button class="btn-primary" onclick="saveThreshold()">Lưu</button>
+          <button class="btn-secondary" onclick="resetThreshold()">Mặc định</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="toast"></div>
+
+  <script>
+    let toastTimer = null;
+    let thresholdDirty = false;
+    let defaultThreshold = 0.7812;
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove("show"), 3200);
+    }
+
+    function setBadge(elId, label, dotClass) {
+      const el = document.getElementById(elId);
+      el.innerHTML = `<span class="dot ${dotClass}"></span><span>${label}</span>`;
+    }
+
+    async function api(path, options = {}) {
+      const resp = await fetch(path, {
+        headers: { "Content-Type": "application/json" },
+        ...options,
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data.detail || `HTTP ${resp.status}`);
+      }
+      return data;
+    }
+
+    async function refreshStatus() {
+      try {
+        const s = await api("/api/status");
+        document.getElementById("daemonMeta").textContent = `PID ${s.pid} • Port ${s.port} • CDP ${s.cdp_port}`;
+        setBadge("daemonStatus", "Đang chạy", "dot-green");
+
+        const engDot = s.engine_state === "listening" ? "dot-green" :
+                       s.engine_state === "loading" ? "dot-yellow" :
+                       s.engine_state === "error" ? "dot-red" : "dot-gray";
+        setBadge("engineStatus", s.engine_state || "unknown", engDot);
+
+        const errEl = document.getElementById("engineError");
+        if (s.engine_error) {
+          errEl.style.display = "block";
+          errEl.textContent = `Lỗi engine: ${s.engine_error}`;
+        } else {
+          errEl.style.display = "none";
+        }
+
+        setBadge(
+          "browserStatus",
+          s.browser_connected ? "Đã kết nối" : "Chưa kết nối",
+          s.browser_connected ? "dot-green" : "dot-gray"
+        );
+
+        document.getElementById("lastWake").textContent = s.last_wake_at
+          ? new Date(s.last_wake_at).toLocaleString("vi-VN")
+          : "Chưa có";
+
+        document.getElementById("currentAnchor").textContent =
+          s.anchor === "default" ? `default (${s.resolved_anchor})` : s.anchor;
+        document.getElementById("lastSession").textContent =
+          s.default_session_url || s.last_session_url || "Chưa ghim";
+        document.getElementById("autostartToggle").checked = Boolean(s.autostart);
+
+        if (typeof s.default_threshold === "number") {
+          defaultThreshold = s.default_threshold;
+        }
+        if (typeof s.threshold === "number" && !thresholdDirty) {
+          document.getElementById("thresholdSlider").value = s.threshold.toFixed(2);
+          document.getElementById("thresholdValue").textContent = s.threshold.toFixed(2);
+        }
+
+        const linked = Boolean(s.chatgpt_linked);
+        setBadge("linkStatus", linked ? "Đã liên kết" : "Chưa liên kết", linked ? "dot-green" : "dot-gray");
+        document.getElementById("btnLogin").style.display = linked ? "none" : "inline-block";
+        document.getElementById("btnRelink").style.display = linked ? "inline-block" : "none";
+      } catch (err) {
+        setBadge("daemonStatus", "Không kết nối được", "dot-red");
+        setBadge("engineStatus", "—", "dot-gray");
+        setBadge("browserStatus", "—", "dot-gray");
+        document.getElementById("daemonMeta").textContent = "Daemon đã dừng hoặc không phản hồi";
+      }
+    }
+
+    async function triggerWake() {
+      const btn = document.getElementById("btnTrigger");
+      btn.disabled = true;
+      showToast("Đang mở ChatGPT & kích hoạt Voice Mode...");
+      try {
+        const res = await api("/api/trigger", { method: "POST" });
+        showToast(`Đã kích hoạt: ${res.url}`);
+        await refreshStatus();
+      } catch (err) {
+        showToast(`Lỗi trigger: ${err.message}`);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function openLogin() {
+      const btn = document.getElementById("btnLogin");
+      btn.disabled = true;
+      try {
+        await api("/api/browser/login", { method: "POST" });
+        showToast("Đã mở cửa sổ ChatGPT (profile riêng). Hãy đăng nhập nếu cần.");
+        await refreshStatus();
+      } catch (err) {
+        showToast(`Lỗi mở trình duyệt: ${err.message}`);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function relinkAccount() {
+      if (!confirm("Xóa phiên đăng nhập ChatGPT hiện tại và mở cửa sổ liên kết tài khoản mới?")) return;
+      const btn = document.getElementById("btnRelink");
+      btn.disabled = true;
+      try {
+        await api("/api/browser/relink", { method: "POST" });
+        showToast("Đã xóa phiên cũ và mở cửa sổ đăng nhập tài khoản mới.");
+        await refreshStatus();
+      } catch (err) {
+        showToast(`Lỗi liên kết lại: ${err.message}`);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function saveAnchor() {
+      const input = document.getElementById("anchorInput");
+      const url = input.value.trim();
+      if (!url) {
+        showToast("Vui lòng nhập URL hợp lệ.");
+        return;
+      }
+      try {
+        const res = await api("/api/anchor", {
+          method: "POST",
+          body: JSON.stringify({ url }),
+        });
+        input.value = "";
+        showToast(`Đã lưu anchor: ${res.anchor}`);
+        await refreshStatus();
+      } catch (err) {
+        showToast(`Lỗi: ${err.message}`);
+      }
+    }
+
+    async function resetAnchor() {
+      try {
+        await api("/api/anchor/reset", { method: "POST" });
+        showToast("Đã reset anchor về default và xóa phiên chat cũ.");
+        await refreshStatus();
+      } catch (err) {
+        showToast(`Lỗi reset: ${err.message}`);
+      }
+    }
+
+    function onThresholdInput(val) {
+      thresholdDirty = true;
+      document.getElementById("thresholdValue").textContent = Number(val).toFixed(2);
+    }
+
+    async function saveThreshold() {
+      const val = parseFloat(document.getElementById("thresholdSlider").value);
+      try {
+        const res = await api("/api/threshold", {
+          method: "POST",
+          body: JSON.stringify({ threshold: val }),
+        });
+        thresholdDirty = false;
+        showToast(`Đã cập nhật ngưỡng wake-word: ${Number(res.threshold).toFixed(2)}`);
+        await refreshStatus();
+      } catch (err) {
+        showToast(`Lỗi lưu ngưỡng: ${err.message}`);
+      }
+    }
+
+    async function resetThreshold() {
+      try {
+        const res = await api("/api/threshold", {
+          method: "POST",
+          body: JSON.stringify({ threshold: defaultThreshold }),
+        });
+        thresholdDirty = false;
+        showToast(`Đã đặt lại ngưỡng mặc định: ${Number(res.threshold).toFixed(2)}`);
+        await refreshStatus();
+      } catch (err) {
+        showToast(`Lỗi reset ngưỡng: ${err.message}`);
+      }
+    }
+
+    async function toggleAutostart(enabled) {
+      try {
+        const res = await api("/api/autostart", {
+          method: "POST",
+          body: JSON.stringify({ enabled }),
+        });
+        showToast(res.enabled ? "Đã bật Autostart." : "Đã tắt Autostart.");
+        await refreshStatus();
+      } catch (err) {
+        showToast(`Lỗi cập nhật Autostart: ${err.message}`);
+        await refreshStatus();
+      }
+    }
+
+    async function stopDaemon() {
+      if (!confirm("Bạn có chắc muốn dừng GPTWake daemon?")) return;
+      try {
+        await api("/api/stop", { method: "POST" });
+        showToast("Đang dừng daemon...");
+        setTimeout(refreshStatus, 800);
+      } catch (err) {
+        showToast(`Lỗi dừng daemon: ${err.message}`);
+      }
+    }
+
+    refreshStatus();
+    setInterval(refreshStatus, 3000);
+  </script>
+</body>
+</html>
