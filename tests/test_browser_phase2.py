@@ -128,7 +128,9 @@ def test_is_voice_mode_active_cdp_detects_active_tab():
     ]
 
     fake_ws = MagicMock()
-    fake_ws.recv.return_value = '{"id": 1, "result": {"result": {"type": "boolean", "value": true}}}'
+    fake_ws.recv.return_value = (
+        '{"id": 1, "result": {"result": {"type": "boolean", "value": true}}}'
+    )
     fake_ws_cm = MagicMock()
     fake_ws_cm.__enter__.return_value = fake_ws
     fake_ws_cm.__exit__.return_value = False
@@ -143,8 +145,12 @@ def test_is_voice_mode_active_cdp_detects_active_tab():
 def test_find_browser_respects_os_default_and_config(monkeypatch):
     with (
         patch("gptwake.browser._detect_os_default_browser", return_value="edge"),
-        patch("gptwake.browser._find_windows_browser", return_value="C:\\Edge\\msedge.exe") as m_win,
-        patch("gptwake.browser._find_linux_browser", return_value="/usr/bin/microsoft-edge") as m_lin,
+        patch(
+            "gptwake.browser._find_windows_browser", return_value="C:\\Edge\\msedge.exe"
+        ) as m_win,
+        patch(
+            "gptwake.browser._find_linux_browser", return_value="/usr/bin/microsoft-edge"
+        ) as m_lin,
     ):
         exe = browser.find_browser_executable("auto")
         if m_win.called:
@@ -329,7 +335,9 @@ def test_daemon_web_and_api_endpoints(tmp_path, monkeypatch):
         assert resp.json() == {"opened": True, "url": "https://chatgpt.com"}
         m_login.assert_called_once()
 
-    with patch("gptwake.daemon.relink_chatgpt_account", return_value="https://chatgpt.com") as m_relink:
+    with patch(
+        "gptwake.daemon.relink_chatgpt_account", return_value="https://chatgpt.com"
+    ) as m_relink:
         resp = client.post("/api/browser/relink")
         assert resp.status_code == 200
         assert resp.json() == {"relinked": True, "url": "https://chatgpt.com"}

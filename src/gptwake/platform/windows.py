@@ -47,9 +47,7 @@ class WindowsPlatformAdapter(PlatformAdapter):
     def is_process_alive(self, pid: int) -> bool:
         if pid <= 0:
             return False
-        handle = ctypes.windll.kernel32.OpenProcess(
-            PROCESS_QUERY_LIMITED_INFORMATION, False, pid
-        )
+        handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
             return False
         try:
@@ -79,10 +77,8 @@ class WindowsPlatformAdapter(PlatformAdapter):
 
     def enable_autostart(self) -> str:
         exe = resolve_gptwake_executable()
-        command = f'{exe} start' if exe.startswith('"') else f'"{exe}" start'
-        with winreg.OpenKey(
-            winreg.HKEY_CURRENT_USER, RUN_KEY_PATH, 0, winreg.KEY_SET_VALUE
-        ) as key:
+        command = f"{exe} start" if exe.startswith('"') else f'"{exe}" start'
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY_PATH, 0, winreg.KEY_SET_VALUE) as key:
             winreg.SetValueEx(key, APP_REG_NAME, 0, winreg.REG_SZ, command)
         return command
 
@@ -97,9 +93,7 @@ class WindowsPlatformAdapter(PlatformAdapter):
 
     def is_autostart_enabled(self) -> bool:
         try:
-            with winreg.OpenKey(
-                winreg.HKEY_CURRENT_USER, RUN_KEY_PATH, 0, winreg.KEY_READ
-            ) as key:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY_PATH, 0, winreg.KEY_READ) as key:
                 winreg.QueryValueEx(key, APP_REG_NAME)
                 return True
         except FileNotFoundError:

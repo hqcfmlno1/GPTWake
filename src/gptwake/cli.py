@@ -28,9 +28,13 @@ app = typer.Typer(
     help="GPTWake: Local Hey GPT wake-word detector.",
     no_args_is_help=True,
 )
-anchor_app = typer.Typer(help="Manage the target URL opened on wake-word detection.", no_args_is_help=True)
+anchor_app = typer.Typer(
+    help="Manage the target URL opened on wake-word detection.", no_args_is_help=True
+)
 autostart_app = typer.Typer(help="Manage automatic startup at OS login.", no_args_is_help=True)
-threshold_app = typer.Typer(help="Manage wake-word detection sensitivity threshold.", no_args_is_help=True)
+threshold_app = typer.Typer(
+    help="Manage wake-word detection sensitivity threshold.", no_args_is_help=True
+)
 
 app.add_typer(anchor_app, name="anchor")
 app.add_typer(autostart_app, name="autostart")

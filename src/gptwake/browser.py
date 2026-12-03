@@ -193,9 +193,7 @@ def find_browser_executable(browser_pref: str | None = None) -> str:
     if found:
         return found
 
-    raise FileNotFoundError(
-        "No supported Chromium browser (Chrome or Edge) found on this system."
-    )
+    raise FileNotFoundError("No supported Chromium browser (Chrome or Edge) found on this system.")
 
 
 def _cdp_http_url(cdp_port: int) -> str:
@@ -263,9 +261,7 @@ def ensure_browser_running(cdp_port: int | None = None, timeout: float = 12.0) -
             return port
         time.sleep(0.25)
 
-    raise TimeoutError(
-        f"Timed out waiting for browser CDP endpoint on port {port}."
-    )
+    raise TimeoutError(f"Timed out waiting for browser CDP endpoint on port {port}.")
 
 
 def _grant_microphone_permission(browser, page) -> None:
@@ -617,9 +613,7 @@ def relink_chatgpt_account(cdp_port: int | None = None) -> str:
         return _open_login_window_unlocked(port)
 
 
-def activate_voice_session(
-    anchor: str | None = None, cdp_port: int | None = None
-) -> str:
+def activate_voice_session(anchor: str | None = None, cdp_port: int | None = None) -> str:
     """Ensure ChatGPT is open in the dedicated CDP browser and activate Voice Mode."""
     from playwright.sync_api import sync_playwright
 
@@ -678,9 +672,7 @@ def activate_voice_session(
                                         DEFAULT_ANCHOR_URL,
                                     )
                                     set_default_session_url(None)
-                                    page.goto(
-                                        DEFAULT_ANCHOR_URL, wait_until="domcontentloaded"
-                                    )
+                                    page.goto(DEFAULT_ANCHOR_URL, wait_until="domcontentloaded")
                             except Exception as exc:
                                 logger.warning(
                                     "Failed to open default_session_url %s (%s); falling back to %s",
@@ -688,17 +680,13 @@ def activate_voice_session(
                                     exc,
                                     DEFAULT_ANCHOR_URL,
                                 )
-                                page.goto(
-                                    DEFAULT_ANCHOR_URL, wait_until="domcontentloaded"
-                                )
+                                page.goto(DEFAULT_ANCHOR_URL, wait_until="domcontentloaded")
                         else:
                             logger.info(
                                 "Target URL selected for trigger (anchor=default, new): %s",
                                 DEFAULT_ANCHOR_URL,
                             )
-                            page.goto(
-                                DEFAULT_ANCHOR_URL, wait_until="domcontentloaded"
-                            )
+                            page.goto(DEFAULT_ANCHOR_URL, wait_until="domcontentloaded")
 
                 _grant_microphone_permission(browser, page)
                 _close_junk_tabs(browser, page)

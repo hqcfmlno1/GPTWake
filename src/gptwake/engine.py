@@ -144,7 +144,9 @@ class WakeWordEngine:
 
         # Warm up CPU inference path before opening microphone.
         self.score_window(np.zeros(WINDOW_SAMPLES, dtype=np.float32))
-        logger.info("WakeWordEngine ready (threshold=%.4f, cooldown=%.1fs)", threshold, cooldown_seconds)
+        logger.info(
+            "WakeWordEngine ready (threshold=%.4f, cooldown=%.1fs)", threshold, cooldown_seconds
+        )
 
     @torch.inference_mode()
     def score_window(self, window: np.ndarray) -> float:
