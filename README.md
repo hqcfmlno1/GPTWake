@@ -1,8 +1,12 @@
 # GPTWake
 
-Local wake-word detection for **Hey GPT**, built with PyTorch. The first model
-will be a reproducible BC-ResNet-8 baseline. DMA-KWS and XLS-R 300M are separate
-experimental alternatives.
+GPTWake listens for **Hey GPT** on your machine using Whisper-small with
+an attention-pooling head. Install the package with `pip install gptwake` and
+use `gptwake --help` to see the available commands. GPTWake bundles the head
+and downloads the pinned Whisper backbone on first use.
+
+See [Model and package releases](docs/releases.md) for CI/CD and
+[GPTWake datasets](data/README.md) for data and training provenance.
 
 ## Environment
 
