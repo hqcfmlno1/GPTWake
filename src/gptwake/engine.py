@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import logging
 import math
 import threading
@@ -26,13 +27,19 @@ from gptwake.config import (
     DEFAULT_THRESHOLD,
     get_cache_dir,
 )
+from gptwake.model_release import (
+    CHECKPOINT_NAME,
+    MAX_SOURCE_POSITIONS,
+    MODEL_ID,
+    SAMPLE_RATE,
+    WINDOW_SAMPLES,
+    load_bundle,
+    verify_checkpoint,
+)
 
 logger = logging.getLogger(__name__)
 
-SAMPLE_RATE = 16_000
-WINDOW_SAMPLES = 40_000  # 2.5 seconds at 16 kHz
 STRIDE_SECONDS = 0.20
-PACKAGED_CHECKPOINT_NAME = "whisper_h70_pilot.pt"
 
 
 class AttentionHead(nn.Module):
@@ -50,7 +57,7 @@ class AttentionHead(nn.Module):
 
 
 def _load_checkpoint(model_path: str | None, device: torch.device) -> dict:
-    """Load the pilot head checkpoint from custom path or packaged assets."""
+    """Load the head checkpoint from a custom path or verified packaged assets."""
     if model_path:
         custom = Path(model_path).expanduser()
         if not custom.is_file():
@@ -58,10 +65,15 @@ def _load_checkpoint(model_path: str | None, device: torch.device) -> dict:
         logger.info("Loading checkpoint from custom path: %s", custom)
         return torch.load(custom, map_location=device, weights_only=True)
 
-    asset = resources.files("gptwake.assets").joinpath(PACKAGED_CHECKPOINT_NAME)
-    with resources.as_file(asset) as ckpt_path:
-        logger.info("Loading packaged checkpoint: %s", ckpt_path)
-        return torch.load(ckpt_path, map_location=device, weights_only=True)
+    metadata = load_bundle()
+    asset = resources.files("gptwake.assets").joinpath(CHECKPOINT_NAME)
+    checkpoint_bytes = asset.read_bytes()
+    verify_checkpoint(checkpoint_bytes, metadata)
+    checkpoint = torch.load(io.BytesIO(checkpoint_bytes), map_location=device, weights_only=True)
+    if checkpoint.get("revision") != metadata["revision"]:
+        raise ValueError("The bundled checkpoint revision does not match model.json.")
+    logger.info("Loaded packaged checkpoint from %s", metadata["tag"])
+    return checkpoint
 
 
 def microphone_rate(device: int | str | None) -> int:
@@ -76,7 +88,7 @@ def microphone_rate(device: int | str | None) -> int:
 
 
 class WakeWordEngine:
-    """Loads Whisper-small H70 model and scores rolling microphone windows."""
+    """Load a Whisper-small attention head and score rolling microphone windows."""
 
     def __init__(
         self,
@@ -99,15 +111,14 @@ class WakeWordEngine:
         torch.set_num_threads(cpu_threads)
 
         checkpoint = _load_checkpoint(model_path, self.device)
-        expected = ("openai/whisper-small", "H70", "attention", 15)
+        expected = (MODEL_ID, "attention", MAX_SOURCE_POSITIONS)
         actual = (
             checkpoint.get("model_id"),
-            checkpoint.get("preset"),
             checkpoint.get("pooling"),
-            checkpoint.get("epoch"),
+            checkpoint.get("max_source_positions"),
         )
         if actual != expected:
-            raise ValueError(f"Unexpected checkpoint metadata {actual}; expected {expected}.")
+            raise ValueError(f"Unexpected checkpoint architecture {actual}; expected {expected}.")
 
         model_id = checkpoint["model_id"]
         revision = checkpoint["revision"]

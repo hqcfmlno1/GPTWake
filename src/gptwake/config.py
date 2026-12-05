@@ -9,11 +9,14 @@ from urllib.parse import urlparse
 
 from platformdirs import user_cache_dir, user_config_dir, user_data_dir, user_log_dir
 
+from gptwake.model_release import load_bundle
+
 APP_NAME = "gptwake"
 DEFAULT_ANCHOR_URL = "https://chatgpt.com"
 DEFAULT_PORT = 8765
 DEFAULT_CDP_PORT = 9222
-DEFAULT_THRESHOLD = 0.7811700052684897
+DEFAULT_THRESHOLD = load_bundle()["threshold_probability"]
+LEGACY_DEFAULT_THRESHOLD = 0.7811700052684897
 DEFAULT_COOLDOWN_SECONDS = 5.0
 DEFAULT_CPU_THREADS = 4
 
@@ -31,6 +34,7 @@ class GPTWakeConfig:
     cooldown_seconds: float = DEFAULT_COOLDOWN_SECONDS
     cpu_threads: int = DEFAULT_CPU_THREADS
     input_device: int | str | None = None
+    threshold_override: bool = False
 
 
 def get_config_dir() -> Path:
@@ -112,15 +116,29 @@ def load_config() -> GPTWakeConfig:
     except (OSError, json.JSONDecodeError):
         return GPTWakeConfig()
 
+    if not isinstance(raw, dict):
+        return GPTWakeConfig()
+
     defaults = asdict(GPTWakeConfig())
     filtered = {k: raw[k] for k in defaults if k in raw}
+    threshold = raw.get("threshold")
+    legacy_default = "threshold_override" not in raw and threshold == LEGACY_DEFAULT_THRESHOLD
+    if threshold is None or legacy_default:
+        filtered["threshold"] = DEFAULT_THRESHOLD
+        filtered["threshold_override"] = False
+    else:
+        filtered["threshold_override"] = True
     return GPTWakeConfig(**filtered)
 
 
 def save_config(cfg: GPTWakeConfig) -> Path:
     """Persist configuration to config.json."""
     cfg_file = get_config_file()
-    cfg_file.write_text(json.dumps(asdict(cfg), indent=2), encoding="utf-8")
+    payload = asdict(cfg)
+    payload["threshold_override"] = cfg.threshold_override or cfg.threshold != DEFAULT_THRESHOLD
+    if not payload["threshold_override"]:
+        payload["threshold"] = None
+    cfg_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return cfg_file
 
 

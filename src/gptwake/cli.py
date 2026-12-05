@@ -266,15 +266,20 @@ def threshold_set(
         typer.echo("Error: Threshold must be between 0.10 and 0.99.", err=True)
         raise typer.Exit(code=1)
 
+    _apply_threshold(value, use_default=False)
+
+
+def _apply_threshold(value: float, *, use_default: bool) -> None:
     cfg = load_config()
     cfg.threshold = value
+    cfg.threshold_override = not use_default
     save_config(cfg)
 
     applied_live = False
     try:
         resp = httpx.post(
             f"{_base_url(cfg.port)}/api/threshold",
-            json={"threshold": value},
+            json={"threshold": value, "use_default": use_default},
             timeout=2.0,
         )
         if resp.status_code == 200:
@@ -289,7 +294,7 @@ def threshold_set(
 @threshold_app.command("reset")
 def threshold_reset() -> None:
     """Reset the wake-word detection threshold back to default."""
-    threshold_set(DEFAULT_THRESHOLD)
+    _apply_threshold(DEFAULT_THRESHOLD, use_default=True)
 
 
 @app.command()

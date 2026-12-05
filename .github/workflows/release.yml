@@ -1,95 +1,57 @@
-name: Release
+name: Publish package to PyPI
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
+    inputs:
+      commit:
+        description: Exact merged commit to publish from the default branch
+        required: true
+        type: string
 
 permissions:
   contents: read
 
+concurrency:
+  group: publish-pypi-${{ inputs.commit }}
+  cancel-in-progress: false
+
 jobs:
-  verify-and-build:
-    name: Verify & Build Distributions
+  qualify:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Verify tag matches pyproject.toml version
-        if: github.ref_type == 'tag'
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+      - name: Require a commit on the default branch
         env:
-          TAG_NAME: ${{ github.ref_name }}
+          MERGED_COMMIT: ${{ inputs.commit }}
         run: |
-          python3 - <<'EOF'
-          import os
-          import tomllib
+          set -euo pipefail
+          [[ "$MERGED_COMMIT" =~ ^[a-f0-9]{40}$ ]]
+          git merge-base --is-ancestor "$MERGED_COMMIT" HEAD
 
-          with open("pyproject.toml", "rb") as f:
-              version = tomllib.load(f)["project"]["version"]
-          tag = os.environ["TAG_NAME"]
-          expected = f"v{version}"
-          assert tag == expected, f"Tag {tag!r} does not match pyproject.toml version {expected!r}"
-          print(f"Tag {tag} matches pyproject.toml version {version}")
-          EOF
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v6
-
-      - name: Check lint & format
-        run: |
-          uvx ruff check .
-          uvx ruff format --check .
-
-      - name: Build wheel and sdist
-        run: uv build
-
-      - name: Upload release distributions
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-dist
-          path: dist/*
-
-  github-release:
-    name: Create GitHub Release
-    runs-on: ubuntu-latest
-    needs: [verify-and-build]
-    if: github.ref_type == 'tag'
-    permissions:
-      contents: write
-    steps:
-      - name: Download release distributions
-        uses: actions/download-artifact@v4
-        with:
-          name: release-dist
-          path: dist
-
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/*
-          generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
+  verify:
+    needs: qualify
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ inputs.commit }}
 
   publish-pypi:
-    name: Publish to PyPI
+    needs: verify
+    if: vars.ENABLE_PYPI_PUBLISH == 'true'
     runs-on: ubuntu-latest
-    needs: [verify-and-build]
-    # Enable by setting Repository Variable ENABLE_PYPI_PUBLISH = true
-    # and configuring PyPI Trusted Publishing for the "pypi" environment.
-    if: github.ref_type == 'tag' && vars.ENABLE_PYPI_PUBLISH == 'true'
-    environment:
-      name: pypi
-      url: https://pypi.org/p/gptwake
     permissions:
       id-token: write
+    environment:
+      name: pypi
+      url: https://pypi.org/project/gptwake/
     steps:
-      - name: Download release distributions
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
-          name: release-dist
-          path: dist
-
-      - name: Publish package to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+          name: gptwake-dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
