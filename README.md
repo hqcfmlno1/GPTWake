@@ -94,36 +94,21 @@ The notebook contains a single standalone code cell with all setup, helpers, and
 controls. Run it in the project kernel to initialize the panel without starting
 microphone capture. See `data/README.md` for the recording and augmentation workflow.
 
-Start with `00_environment.ipynb` for local GPU/audio checks, then
-`01_realtime_api.ipynb` for text-to-voice and microphone-to-voice API experiments.
-The Realtime notebook asks for an API key using a hidden prompt. ChatGPT Plus
-alone does not provide Realtime API access; configure API billing/credits and
-create a project key first. Each demo call opens a new API conversation; this
-does not yet implement boot-scoped conversation persistence or full-duplex calls.
-API cells are opt-in and incur usage charges. Clear notebook outputs before
-committing recordings or transcripts.
+Use [the live inference notebook](notebooks/whisper_live_inference.ipynb)
+to test the checkpoint and threshold bundled with GPTWake.
 
 ## Layout
 
 ```text
-configs/                 Experiment configurations (not finalized yet)
-data/
-  positive/              Positive raw/processed/synthetic/augmented audio
-  negative/              Ordinary negative raw/processed audio
-  hard_negative/         Hard-negative raw/processed/augmented audio
-  noise/raw/             Background sources for mixing
-src/gptwake/
-  data/                  Decoding, preprocessing, windowing, augmentation
-  models/                BC-ResNet, DMA-KWS adapters, XLS-R adapters
-  training/              Training and fine-tuning
-  evaluation/            Clip and streaming evaluation
-  runtime/               Capture, detector policy, boot-scoped conversations
-  integrations/          Voice API clients and authentication
-scripts/                 Dataset preparation and experiment entry points
-notebooks/               Environment checks and interactive experiments
-docs/                    Dataset and experiment documentation
-checkpoints/             Local model weights (ignored)
-outputs/                 Local runs, logs, and benchmark artifacts (ignored)
+src/gptwake/              App, CLI, web UI, and bundled model
+training/                 Shared training configuration and experiment code
+scripts/                  Dataset preparation and release utilities
+notebooks/                Recording, augmentation, and live inference
+tests/                    Automated tests and small inference fixtures
+data/README.md            Kaggle dataset and data provenance
+docs/                     Project and release documentation
+outputs/                  Local experiment artifacts
+.github/workflows/        CI, model promotion, and PyPI publishing
 ```
 
 ## Dependency groups
