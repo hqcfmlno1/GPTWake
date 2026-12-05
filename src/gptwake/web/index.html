@@ -523,7 +523,7 @@
       try {
         const res = await api("/api/threshold", {
           method: "POST",
-          body: JSON.stringify({ threshold: defaultThreshold }),
+          body: JSON.stringify({ threshold: defaultThreshold, use_default: true }),
         });
         thresholdDirty = false;
         showToast(`Đã đặt lại ngưỡng mặc định: ${Number(res.threshold).toFixed(2)}`);

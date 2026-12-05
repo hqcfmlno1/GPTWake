@@ -1,0 +1,136 @@
+name: Promote Whisper model
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published model tag to promote
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: promote-whisper-model
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: >-
+      (github.event_name == 'workflow_dispatch' &&
+       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
+      (github.event_name == 'release' && !github.event.release.prerelease &&
+       startsWith(github.event.release.tag_name, 'model/whisper-small/'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      sha: ${{ steps.model.outputs.sha }}
+      base: ${{ steps.model.outputs.base }}
+      pr: ${{ steps.model.outputs.pr }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - uses: astral-sh/setup-uv@v6
+      - name: Build the model update
+        id: model
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODEL_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+          BASE_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          base_sha=$(git rev-parse HEAD)
+          bundle_dir=$(mktemp -d)
+          gh release view --repo "$GITHUB_REPOSITORY" "$MODEL_TAG" \
+            --json isDraft,isPrerelease | jq -e '(.isDraft or .isPrerelease) | not'
+          gh release download --repo "$GITHUB_REPOSITORY" "$MODEL_TAG" --dir "$bundle_dir" \
+            --pattern best.pt --pattern model.json
+          changed=$(PYTHONPATH=src uv run --no-project --python 3.12 python scripts/prepare_model_release.py "$bundle_dir" "$MODEL_TAG")
+          echo "base=$base_sha" >> "$GITHUB_OUTPUT"
+          if [ "$changed" = false ]; then
+            echo "sha=$base_sha" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          uv lock
+          branch="automation/${MODEL_TAG}"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "$branch"
+          git add pyproject.toml uv.lock src/gptwake/assets
+          git commit -m "release: bundle $MODEL_TAG"
+          previous=$(git ls-remote origin "refs/heads/$branch" | cut -f1)
+          git push --force-with-lease="refs/heads/$branch:$previous" origin "HEAD:refs/heads/$branch"
+          pr=$(gh pr list --head "$branch" --base "$BASE_BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -z "$pr" ]; then
+            gh pr create --head "$branch" --base "$BASE_BRANCH" --title "Release: bundle $MODEL_TAG" \
+              --body "Bundles the published model and its calibrated threshold, then bumps the package patch version."
+            pr=$(gh pr list --head "$branch" --base "$BASE_BRANCH" --state open --json number --jq '.[0].number')
+          fi
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: prepare
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
+
+  merge:
+    needs: [prepare, verify]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      sha: ${{ steps.merge.outputs.sha }}
+    steps:
+      - id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.event.repository.default_branch }}
+          TESTED_BASE: ${{ needs.prepare.outputs.base }}
+          TESTED_HEAD: ${{ needs.prepare.outputs.sha }}
+          PR_NUMBER: ${{ needs.prepare.outputs.pr }}
+        run: |
+          set -euo pipefail
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BASE_REF" --jq .object.sha)
+          if [ "$current" != "$TESTED_BASE" ]; then
+            echo "::error::Base branch advanced during verification. Rerun the entire model workflow."
+            exit 1
+          fi
+          if [ -z "$PR_NUMBER" ]; then
+            echo "sha=$current" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          merged=$(gh api --method PUT "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/merge" \
+            -f sha="$TESTED_HEAD" -f merge_method=squash --jq .sha)
+          tested_tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$TESTED_HEAD" --jq .tree.sha)
+          merged_tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$merged" --jq .tree.sha)
+          if [ "$merged_tree" != "$tested_tree" ]; then
+            echo "::error::Merged tree differs from the tested PR. Rerun promotion to verify the current default branch."
+            exit 1
+          fi
+          echo "sha=$merged" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: merge
+    if: vars.ENABLE_PYPI_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch PyPI publication on the default branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          MERGED_COMMIT: ${{ needs.merge.outputs.sha }}
+        run: |
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" \
+            --ref "$DEFAULT_BRANCH" -f "commit=$MERGED_COMMIT"

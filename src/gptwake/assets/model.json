@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "tag": "model/whisper-small/0.0.0",
+  "model_id": "openai/whisper-small",
+  "revision": "973afd24965f72e36ca33b3055d56a652f456b4d",
+  "pooling": "attention",
+  "sample_rate": 16000,
+  "window_samples": 40000,
+  "max_source_positions": 125,
+  "threshold_probability": 0.7811700052684897,
+  "checkpoint_sha256": "bfe78f4c5d9cc611bb0d3c125e7babf570a970ca415c3ed6e6f2e210e11cf27a"
+}

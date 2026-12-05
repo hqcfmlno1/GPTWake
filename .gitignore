@@ -14,18 +14,9 @@ dist/
 .env
 .env.*
 !.env.example
-data/**
-!data/**/
-!data/**/.gitkeep
-!data/**/README.md
-!data/positive/processed/*.wav
-!data/hard_negative/processed/*.wav
-!data/holdout/positive/*.wav
-!data/holdout/negative/*.wav
-!data/validation/positive/*.wav
-!data/validation/negative/*.wav
-checkpoints/**
-!checkpoints/.gitkeep
+/data/*
+!/data/README.md
+/checkpoints/
 outputs/**
 !outputs/.gitkeep
 *.pt
@@ -42,5 +33,6 @@ AGENTS.md
 /PLAN*.md
 /REPORT_*.md
 
-# Noise recordings stay local
-/data/noise/
+# Local experiment scripts and notebooks
+*_draft.py
+*_draft.ipynb

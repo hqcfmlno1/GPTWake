@@ -90,6 +90,7 @@ class AutostartPayload(BaseModel):
 
 class ThresholdPayload(BaseModel):
     threshold: float
+    use_default: bool = False
 
 
 def _safe_autostart_enabled() -> bool:
@@ -185,14 +186,15 @@ def create_app(state: DaemonState) -> FastAPI:
 
     @app.post("/api/threshold")
     def post_api_threshold(payload: ThresholdPayload) -> dict:
-        value = float(payload.threshold)
-        if not 0.10 <= value <= 0.99:
+        value = DEFAULT_THRESHOLD if payload.use_default else float(payload.threshold)
+        if not payload.use_default and not 0.10 <= value <= 0.99:
             raise HTTPException(
                 status_code=400,
                 detail="Threshold must be between 0.10 and 0.99.",
             )
         cfg = load_config()
         cfg.threshold = value
+        cfg.threshold_override = not payload.use_default
         save_config(cfg)
         applied_live = False
         if state.engine is not None:
