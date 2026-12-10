@@ -619,6 +619,21 @@ def relink_chatgpt_account(cdp_port: int | None = None) -> str:
         return _open_login_window_unlocked(port)
 
 
+def _page_target_id(page) -> str:
+    session = page.context.new_cdp_session(page)
+    try:
+        return session.send("Target.getTargetInfo")["targetInfo"]["targetId"]
+    finally:
+        session.detach()
+
+
+def _anchor_url_key(url: str) -> str:
+    parsed = urlparse(url)
+    if _is_conversation_url(url):
+        parsed = parsed._replace(query="", fragment="")
+    return parsed._replace(path=parsed.path.rstrip("/")).geturl()
+
+
 def _open_background_page(browser):
     """Create a page without activating it and return it with its CDP target ID."""
     first_window = not _all_pages(browser)
@@ -643,12 +658,7 @@ def _open_background_page(browser):
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         for page in _all_pages(browser):
-            session = page.context.new_cdp_session(page)
-            try:
-                current = session.send("Target.getTargetInfo")["targetInfo"]["targetId"]
-            finally:
-                session.detach()
-            if current == target_id:
+            if _page_target_id(page) == target_id:
                 return page, target_id
         time.sleep(0.1)
     raise TimeoutError("Timed out waiting for the background ChatGPT tab.")
@@ -657,7 +667,7 @@ def _open_background_page(browser):
 def activate_voice_session(
     anchor: str | None = None, cdp_port: int | None = None, *, track_tab: bool = False
 ) -> str | tuple[str, str]:
-    """Open ChatGPT Voice in a background tab; optionally return its target ID."""
+    """Start Voice on the anchor tab or open it in the background."""
     from playwright.sync_api import sync_playwright
 
     cfg = load_config()
@@ -668,15 +678,31 @@ def activate_voice_session(
         ensure_browser_running(port, background=True)
         with sync_playwright() as p:
             browser = p.chromium.connect_over_cdp(_cdp_http_url(port))
-            page = None
+            new_page = None
             try:
-                page, target_id = _open_background_page(browser)
-                target_url = (
-                    (get_default_session_url() or DEFAULT_ANCHOR_URL)
+                anchor_url = (
+                    get_default_session_url()
                     if is_default_anchor
                     else resolve_anchor_url(effective_anchor)
                 )
-                page.goto(target_url, wait_until="domcontentloaded")
+                page = None
+                if anchor_url:
+                    anchor_key = _anchor_url_key(anchor_url)
+                    page = next(
+                        (
+                            candidate
+                            for candidate in _all_pages(browser)
+                            if _anchor_url_key(candidate.url) == anchor_key
+                        ),
+                        None,
+                    )
+                target_url = anchor_url or DEFAULT_ANCHOR_URL
+                if page is None:
+                    page, target_id = _open_background_page(browser)
+                    new_page = page
+                    page.goto(target_url, wait_until="domcontentloaded")
+                else:
+                    target_id = _page_target_id(page)
                 if (
                     is_default_anchor
                     and target_url != DEFAULT_ANCHOR_URL
@@ -701,8 +727,8 @@ def activate_voice_session(
                         _schedule_session_url_sync(port, target_id, pending)
                 return (current_url, target_id) if track_tab else current_url
             except Exception:
-                if page is not None:
-                    page.close()
+                if new_page is not None:
+                    new_page.close()
                 raise
             finally:
                 browser.close()

@@ -38,7 +38,7 @@ def test_default_anchor_uses_pinned_conversation_despite_other_selected_tab(tmp_
 
     # Simulate an unfocused old chat tab, a focused New Chat tab, and a junk promo tab
     old_tab = MagicMock()
-    old_tab.url = "https://chatgpt.com/c/saved-999"
+    old_tab.url = "https://chatgpt.com/c/saved-999/?model=auto#bottom"
     old_tab.evaluate.return_value = False
 
     new_chat_tab = MagicMock()
@@ -64,12 +64,15 @@ def test_default_anchor_uses_pinned_conversation_despite_other_selected_tab(tmp_
             loc.all.return_value = []
         return loc
 
-    new_chat_tab.locator.side_effect = locator_side_effect
+    old_tab.locator.side_effect = locator_side_effect
 
     ctx = MagicMock()
     ctx.pages = [old_tab, new_chat_tab, junk_tab]
     ctx.cookies.return_value = [{"name": "__Secure-next-auth.session-token.0", "value": "tok"}]
-    new_chat_tab.context = ctx
+    old_tab.context = ctx
+    ctx.new_cdp_session.return_value.send.return_value = {
+        "targetInfo": {"targetId": "existing-target"}
+    }
 
     cdp = MagicMock()
     pw_browser = MagicMock()
@@ -86,16 +89,18 @@ def test_default_anchor_uses_pinned_conversation_despite_other_selected_tab(tmp_
     with (
         patch("gptwake.browser.ensure_browser_running", return_value=9222),
         patch("gptwake.browser._schedule_session_url_sync") as m_sync,
-        patch("gptwake.browser._open_background_page", return_value=(new_chat_tab, "target-1")),
+        patch(
+            "gptwake.browser._open_background_page", return_value=(new_chat_tab, "target-1")
+        ) as open_page,
         patch("playwright.sync_api.sync_playwright", return_value=pw_cm),
     ):
-        url = trigger.trigger_wake("default")
+        result = trigger.trigger_wake("default", track_tab=True)
 
-    assert url == "https://chatgpt.com/"
-    new_chat_tab.goto.assert_called_once_with(
-        "https://chatgpt.com/c/saved-999", wait_until="domcontentloaded"
-    )
-    new_chat_tab.bring_to_front.assert_not_called()
+    assert result == (old_tab.url, "existing-target")
+    open_page.assert_not_called()
+    old_tab.goto.assert_not_called()
+    old_tab.bring_to_front.assert_not_called()
+    new_chat_tab.goto.assert_not_called()
     visible_btn.click.assert_called_once_with(timeout=3000)
     junk_tab.close.assert_not_called()
     # Already-pinned default_session_url must NOT be cleared or overwritten
