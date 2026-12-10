@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from urllib.parse import urlparse
@@ -174,6 +175,7 @@ def get_default_session_url() -> str | None:
 def set_default_session_url(url: str | None) -> None:
     """Set or clear the pinned default_session_url in state.json."""
     state = load_state()
+    state.pop("pending_default_session", None)
     if url:
         cleaned = url.strip()
         state["default_session_url"] = cleaned
@@ -182,6 +184,26 @@ def set_default_session_url(url: str | None) -> None:
         state.pop("default_session_url", None)
         state.pop("last_session_url", None)
     save_state(state)
+
+
+def begin_default_session() -> str:
+    """Mark the session whose conversation URL may be pinned."""
+    state = load_state()
+    pending = uuid.uuid4().hex
+    state["pending_default_session"] = pending
+    save_state(state)
+    return pending
+
+
+def pin_default_session(url: str, pending: str) -> bool:
+    """Pin a URL only while the default session request remains current."""
+    state = load_state()
+    if state.get("pending_default_session") != pending or get_default_session_url() is not None:
+        return False
+    if load_config().anchor.strip().lower() != "default":
+        return False
+    set_default_session_url(url)
+    return True
 
 
 def get_last_session_url() -> str | None:

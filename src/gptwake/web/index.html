@@ -377,9 +377,17 @@
         setBadge("daemonStatus", "Đang chạy", "dot-green");
 
         const engDot = s.engine_state === "listening" ? "dot-green" :
-                       s.engine_state === "loading" ? "dot-yellow" :
+                       ["loading", "opening", "paused"].includes(s.engine_state) ? "dot-yellow" :
                        s.engine_state === "error" ? "dot-red" : "dot-gray";
-        setBadge("engineStatus", s.engine_state || "unknown", engDot);
+        const engineLabels = {
+          listening: "Đang nghe",
+          loading: "Đang tải",
+          opening: "Đang mở ChatGPT",
+          paused: "Tạm dừng đến khi đóng tab ChatGPT",
+          error: "Lỗi",
+          stopped: "Đã dừng",
+        };
+        setBadge("engineStatus", engineLabels[s.engine_state] || s.engine_state || "unknown", engDot);
 
         const errEl = document.getElementById("engineError");
         if (s.engine_error) {
