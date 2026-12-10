@@ -1,0 +1,212 @@
+from threading import Event
+from unittest.mock import patch
+
+import numpy as np
+
+from gptwake.engine import WINDOW_SAMPLES, WakeWordEngine
+
+
+def test_wake_stops_capture_before_the_next_read():
+    stop = Event()
+    reads = []
+
+    class Stream:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self, count):
+            reads.append(count)
+            return np.zeros((count, 1), dtype=np.float32), False
+
+    engine = WakeWordEngine.__new__(WakeWordEngine)
+    engine.input_device = None
+    engine.threshold = 0.5
+    engine.cooldown_seconds = 0
+    engine.score_window = lambda audio: 0.9
+    with (
+        patch("gptwake.engine.microphone_rate", return_value=16000),
+        patch("gptwake.engine.sd.InputStream", Stream),
+    ):
+        detected = engine.run_loop(stop, lambda score: True)
+    assert detected is True
+    assert sum(reads) == WINDOW_SAMPLES
+    assert all(count <= 3200 for count in reads)
+
+
+def test_interrupt_during_read_never_scores_a_stale_window():
+    stop = Event()
+    scored = []
+
+    class Stream:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self, count):
+            stop.set()
+            return np.ones((count, 1), dtype=np.float32), False
+
+    engine = WakeWordEngine.__new__(WakeWordEngine)
+    engine.input_device = None
+    engine.threshold = 0.5
+    engine.cooldown_seconds = 0
+    engine.score_window = lambda audio: scored.append(audio) or 0.0
+    with (
+        patch("gptwake.engine.microphone_rate", return_value=16000),
+        patch("gptwake.engine.sd.InputStream", Stream),
+    ):
+        engine.run_loop(stop, lambda score: True)
+    assert not scored
+
+
+def test_fresh_stream_starts_with_new_audio_after_session():
+    stop = Event()
+    seen = []
+    streams = iter([1, 2])
+
+    class Stream:
+        def __init__(self, **kwargs):
+            self.value = next(streams)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self, count):
+            return np.full((count, 1), self.value, dtype=np.float32), False
+
+    engine = WakeWordEngine.__new__(WakeWordEngine)
+    engine.input_device = None
+    engine.threshold = 0.5
+    engine.cooldown_seconds = 0
+    engine.score_window = lambda audio: seen.append(audio.copy()) or 0.9
+    with (
+        patch("gptwake.engine.microphone_rate", return_value=16000),
+        patch("gptwake.engine.sd.InputStream", Stream),
+    ):
+        assert engine.run_loop(stop, lambda score: True)
+        assert engine.run_loop(stop, lambda score: True)
+    assert np.all(seen[0] == 1)
+    assert np.all(seen[1] == 2)
+
+
+def test_session_pauses_capture_and_releases_it_on_failure():
+    from gptwake import daemon
+
+    state = daemon.DaemonState(port=8765, stop_event=Event())
+    with patch("gptwake.daemon.trigger_wake", side_effect=RuntimeError("failed")):
+        try:
+            daemon._start_session(state)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("Expected the activation failure")
+    assert not state.capture_stop.is_set()
+    assert state.session_target is None
+
+
+def test_session_stops_capture_before_activation():
+    from gptwake import daemon
+
+    state = daemon.DaemonState(port=8765, stop_event=Event())
+
+    def activate(*, track_tab):
+        assert state.capture_stop.is_set()
+        assert state.capture_closed.is_set()
+        assert track_tab
+        return "https://chatgpt.com/c/1", "target-1"
+
+    with patch("gptwake.daemon.trigger_wake", side_effect=activate):
+        assert daemon._start_session(state) == "https://chatgpt.com/c/1"
+    assert state.engine_state == "paused"
+    assert state.session_target == "target-1"
+
+
+def test_worker_pauses_until_tracked_tab_closes_and_restarts():
+    import threading
+    import time
+
+    from gptwake import daemon
+
+    state = daemon.DaemonState(port=8765, stop_event=Event())
+    tab_open = Event()
+    tab_open.set()
+    resumed = Event()
+    calls = []
+
+    class FakeEngine:
+        def __init__(self, **kwargs):
+            pass
+
+        def run_loop(self, stop_event, on_wake):
+            calls.append(len(calls))
+            if len(calls) == 1:
+                return on_wake(0.9)
+            resumed.set()
+            stop_event.wait(timeout=2)
+            return False
+
+    def target_open(port, target):
+        assert target == "target-1"
+        return tab_open.is_set()
+
+    with (
+        patch("gptwake.engine.WakeWordEngine", FakeEngine),
+        patch("gptwake.daemon.trigger_wake", return_value=("https://chatgpt.com", "target-1")),
+        patch("gptwake.daemon.is_target_open", side_effect=target_open),
+    ):
+        worker = threading.Thread(target=daemon._engine_worker, args=(state,))
+        worker.start()
+        deadline = time.monotonic() + 3
+        while state.engine_state != "paused" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        try:
+            assert state.engine_state == "paused"
+            assert state.capture_closed.is_set()
+            assert not resumed.wait(0.3)
+            assert calls == [0]
+            tab_open.clear()
+            assert resumed.wait(2)
+            assert calls == [0, 1]
+        finally:
+            state.stop_event.set()
+            state.capture_stop.set()
+            worker.join(timeout=3)
+    assert not worker.is_alive()
+
+
+def test_background_tab_is_created_without_activation():
+    from unittest.mock import MagicMock
+
+    from gptwake import browser
+
+    page = MagicMock()
+    page_cdp = page.context.new_cdp_session.return_value
+    page_cdp.send.return_value = {"targetInfo": {"targetId": "new-tab"}}
+    session = MagicMock()
+    session.send.return_value = {"targetId": "new-tab"}
+    remote = MagicMock()
+    remote.new_browser_cdp_session.return_value = session
+    remote.contexts = [MagicMock(pages=[page])]
+
+    created, target = browser._open_background_page(remote)
+
+    assert created is page
+    assert target == "new-tab"
+    session.send.assert_called_once_with(
+        "Target.createTarget", {"url": "about:blank", "background": True}
+    )
+    page.bring_to_front.assert_not_called()

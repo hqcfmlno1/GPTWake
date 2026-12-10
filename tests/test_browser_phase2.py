@@ -30,7 +30,7 @@ def test_config_has_cdp_port_default(tmp_path, monkeypatch):
     assert cfg.browser == "auto"
 
 
-def test_default_anchor_respects_user_new_chat_tab_over_last_session_url(tmp_path, monkeypatch):
+def test_default_anchor_uses_pinned_conversation_despite_other_selected_tab(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "user_data_dir", lambda _app: str(tmp_path))
     monkeypatch.setattr(config, "user_config_dir", lambda _app: str(tmp_path))
     config.set_last_session_url("https://chatgpt.com/c/saved-999")
@@ -85,15 +85,18 @@ def test_default_anchor_respects_user_new_chat_tab_over_last_session_url(tmp_pat
     with (
         patch("gptwake.browser.ensure_browser_running", return_value=9222),
         patch("gptwake.browser._schedule_session_url_sync") as m_sync,
+        patch("gptwake.browser._open_background_page", return_value=(new_chat_tab, "target-1")),
         patch("playwright.sync_api.sync_playwright", return_value=pw_cm),
     ):
         url = trigger.trigger_wake("default")
 
     assert url == "https://chatgpt.com/"
-    new_chat_tab.goto.assert_not_called()
-    new_chat_tab.bring_to_front.assert_called_once()
+    new_chat_tab.goto.assert_called_once_with(
+        "https://chatgpt.com/c/saved-999", wait_until="domcontentloaded"
+    )
+    new_chat_tab.bring_to_front.assert_not_called()
     visible_btn.click.assert_called_once_with(timeout=3000)
-    junk_tab.close.assert_called_once()
+    junk_tab.close.assert_not_called()
     # Already-pinned default_session_url must NOT be cleared or overwritten
     m_sync.assert_not_called()
     assert config.get_default_session_url() == "https://chatgpt.com/c/saved-999"
@@ -208,13 +211,14 @@ def test_activate_voice_session_skips_click_when_already_active(tmp_path, monkey
 
     with (
         patch("gptwake.browser.ensure_browser_running", return_value=9222),
+        patch("gptwake.browser._open_background_page", return_value=(page, "target-1")),
         patch("playwright.sync_api.sync_playwright", return_value=pw_cm),
     ):
         url = trigger.trigger_wake("default")
 
     assert url == "https://chatgpt.com/c/session-1"
-    page.bring_to_front.assert_called_once()
-    page.goto.assert_not_called()
+    page.bring_to_front.assert_not_called()
+    page.goto.assert_called_once_with("https://chatgpt.com", wait_until="domcontentloaded")
     cdp.send.assert_called_once_with(
         "Browser.grantPermissions",
         {"origin": "https://chatgpt.com", "permissions": ["audioCapture"]},
@@ -264,6 +268,7 @@ def test_activate_voice_session_clicks_start_button_and_saves_session(tmp_path, 
 
     with (
         patch("gptwake.browser.ensure_browser_running", return_value=9222),
+        patch("gptwake.browser._open_background_page", return_value=(page, "target-1")),
         patch("playwright.sync_api.sync_playwright", return_value=pw_cm),
     ):
         url = browser.activate_voice_session(anchor="default")
@@ -272,7 +277,7 @@ def test_activate_voice_session_clicks_start_button_and_saves_session(tmp_path, 
     page.goto.assert_called_once_with(
         "https://chatgpt.com/c/old-session", wait_until="domcontentloaded"
     )
-    page.bring_to_front.assert_called_once()
+    page.bring_to_front.assert_not_called()
     hidden_btn.click.assert_not_called()
     visible_btn.click.assert_called_once_with(timeout=3000)
 
@@ -343,7 +348,9 @@ def test_daemon_web_and_api_endpoints(tmp_path, monkeypatch):
         assert resp.json() == {"relinked": True, "url": "https://chatgpt.com"}
         m_relink.assert_called_once()
 
-    with patch("gptwake.daemon.trigger_wake", return_value="https://chatgpt.com/c/xyz") as m_trig:
+    with patch(
+        "gptwake.daemon.trigger_wake", return_value=("https://chatgpt.com/c/xyz", "target-1")
+    ) as m_trig:
         resp = client.post("/api/trigger")
         assert resp.status_code == 200
         assert resp.json() == {"triggered": True, "url": "https://chatgpt.com/c/xyz"}
@@ -376,3 +383,89 @@ def test_daemon_web_and_api_endpoints(tmp_path, monkeypatch):
     assert resp.status_code == 200
     assert resp.json() == {"stopping": True}
     assert state.stop_event.is_set()
+
+
+def test_new_default_session_watches_only_its_own_tab(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "user_data_dir", lambda _app: str(tmp_path / "data"))
+    monkeypatch.setattr(config, "user_config_dir", lambda _app: str(tmp_path / "config"))
+    pending = config.begin_default_session()
+    response = MagicMock()
+    response.json.return_value = [
+        {"id": "other-tab", "url": "https://chatgpt.com/c/wrong"},
+        {"id": "new-tab", "url": "https://chatgpt.com/c/correct"},
+    ]
+
+    class ImmediateThread:
+        def __init__(self, *, target, **_kwargs):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    with (
+        patch("gptwake.browser.threading.Thread", ImmediateThread),
+        patch("gptwake.browser.httpx.get", return_value=response),
+    ):
+        browser._schedule_session_url_sync(9222, "new-tab", pending)
+
+    assert config.get_default_session_url() == "https://chatgpt.com/c/correct"
+
+
+def test_reset_default_invalidates_pending_session(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "user_data_dir", lambda _app: str(tmp_path / "data"))
+    monkeypatch.setattr(config, "user_config_dir", lambda _app: str(tmp_path / "config"))
+    pending = config.begin_default_session()
+    config.set_default_session_url(None)
+
+    assert not config.pin_default_session("https://chatgpt.com/c/old", pending)
+    assert config.get_default_session_url() is None
+
+
+def test_session_url_sync_waits_for_conversation_url(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "user_data_dir", lambda _app: str(tmp_path / "data"))
+    monkeypatch.setattr(config, "user_config_dir", lambda _app: str(tmp_path / "config"))
+    pending = config.begin_default_session()
+    first, second = MagicMock(), MagicMock()
+    first.json.return_value = [{"id": "new", "url": "https://chatgpt.com/"}]
+    second.json.return_value = [{"id": "new", "url": "https://chatgpt.com/c/new"}]
+
+    class ImmediateThread:
+        def __init__(self, *, target, **_kwargs):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    with (
+        patch("gptwake.browser.threading.Thread", ImmediateThread),
+        patch("gptwake.browser.httpx.get", side_effect=[first, second]),
+        patch("gptwake.browser.time.sleep"),
+    ):
+        browser._schedule_session_url_sync(9222, "new", pending)
+
+    assert config.get_default_session_url() == "https://chatgpt.com/c/new"
+
+
+def test_pinned_default_is_preserved_when_unavailable(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "user_data_dir", lambda _app: str(tmp_path / "data"))
+    monkeypatch.setattr(config, "user_config_dir", lambda _app: str(tmp_path / "config"))
+    config.set_default_session_url("https://chatgpt.com/c/saved")
+    page = MagicMock()
+    page.locator.return_value.inner_text.return_value = "conversation not found"
+    remote = MagicMock()
+    play = MagicMock()
+    play.chromium.connect_over_cdp.return_value = remote
+    manager = MagicMock()
+    manager.__enter__.return_value = play
+
+    with (
+        patch("gptwake.browser.ensure_browser_running", return_value=9222),
+        patch("gptwake.browser._open_background_page", return_value=(page, "target-1")),
+        patch("playwright.sync_api.sync_playwright", return_value=manager),
+    ):
+        import pytest
+
+        with pytest.raises(RuntimeError, match="Saved default conversation is unavailable"):
+            browser.activate_voice_session(anchor="default")
+
+    assert config.get_default_session_url() == "https://chatgpt.com/c/saved"

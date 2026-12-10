@@ -17,10 +17,13 @@ import httpx
 
 from gptwake.config import (
     DEFAULT_ANCHOR_URL,
+    begin_default_session,
     get_browser_profile_dir,
     get_default_session_url,
     is_chatgpt_linked,
     load_config,
+    load_state,
+    pin_default_session,
     resolve_anchor_url,
     set_chatgpt_linked,
     set_default_session_url,
@@ -210,7 +213,7 @@ def is_cdp_running(cdp_port: int | None = None) -> bool:
         return False
 
 
-def launch_browser(cdp_port: int | None = None) -> None:
+def launch_browser(cdp_port: int | None = None, *, background: bool = False) -> None:
     """Launch the browser detached with dedicated profile, CDP port, and no promo tabs."""
     cfg = load_config()
     port = cdp_port if cdp_port is not None else cfg.cdp_port
@@ -232,6 +235,8 @@ def launch_browser(cdp_port: int | None = None) -> None:
         "--disable-features=ChromeWhatsNewUI",
         "about:blank",
     ]
+    if background:
+        cmd.insert(-1, "--start-minimized")
     logger.info("Launching browser for CDP on port %d: %s", port, exe)
 
     popen_kwargs: dict = {
@@ -248,13 +253,18 @@ def launch_browser(cdp_port: int | None = None) -> None:
     subprocess.Popen(cmd, **popen_kwargs)
 
 
-def ensure_browser_running(cdp_port: int | None = None, timeout: float = 12.0) -> int:
+def ensure_browser_running(
+    cdp_port: int | None = None, timeout: float = 12.0, *, background: bool = False
+) -> int:
     """Ensure the dedicated CDP browser is running and return the CDP port."""
     port = cdp_port if cdp_port is not None else load_config().cdp_port
     if is_cdp_running(port):
         return port
 
-    launch_browser(port)
+    if background:
+        launch_browser(port, background=True)
+    else:
+        launch_browser(port)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if is_cdp_running(port):
@@ -422,28 +432,27 @@ def refresh_chatgpt_linked_status(cdp_port: int | None = None, force: bool = Fal
     return linked
 
 
-def _schedule_session_url_sync(port: int, delay_seconds: float = 1.8) -> None:
-    """Capture the initial default_session_url in the background if not pinned yet."""
+def _schedule_session_url_sync(port: int, target_id: str, pending: str) -> None:
+    """Watch the newly opened tab until it receives its conversation URL."""
 
     def _worker() -> None:
-        time.sleep(delay_seconds)
-        if get_default_session_url() is not None:
-            return
-        try:
-            resp = httpx.get(f"{_cdp_http_url(port)}/json/list", timeout=0.8)
-            if resp.status_code != 200:
+        while load_state().get("pending_default_session") == pending:
+            if load_config().anchor.strip().lower() != "default":
                 return
-            targets = resp.json()
-            for target in targets:
-                if target.get("type") != "page":
-                    continue
+            try:
+                resp = httpx.get(f"{_cdp_http_url(port)}/json/list", timeout=0.8)
+                resp.raise_for_status()
+                target = next((item for item in resp.json() if item.get("id") == target_id), None)
+                if target is None:
+                    return
                 url = str(target.get("url", ""))
                 if _is_conversation_url(url):
-                    set_default_session_url(url)
-                    logger.info("Pinned initial default_session_url in background: %s", url)
+                    if pin_default_session(url, pending):
+                        logger.info("Pinned initial default session: %s", url)
                     return
-        except Exception as exc:
-            logger.debug("Background session URL sync skipped: %s", exc)
+            except (httpx.HTTPError, ValueError, TypeError):
+                logger.debug("Could not check the default session URL.", exc_info=True)
+            time.sleep(0.5)
 
     threading.Thread(target=_worker, name="gptwake-session-sync", daemon=True).start()
 
@@ -613,101 +622,86 @@ def relink_chatgpt_account(cdp_port: int | None = None) -> str:
         return _open_login_window_unlocked(port)
 
 
-def activate_voice_session(anchor: str | None = None, cdp_port: int | None = None) -> str:
-    """Ensure ChatGPT is open in the dedicated CDP browser and activate Voice Mode."""
+def _open_background_page(browser):
+    """Create a page without activating it and return it with its CDP target ID."""
+    cdp = browser.new_browser_cdp_session()
+    try:
+        target_id = cdp.send("Target.createTarget", {"url": "about:blank", "background": True})[
+            "targetId"
+        ]
+    finally:
+        cdp.detach()
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        for page in _all_pages(browser):
+            session = page.context.new_cdp_session(page)
+            try:
+                current = session.send("Target.getTargetInfo")["targetInfo"]["targetId"]
+            finally:
+                session.detach()
+            if current == target_id:
+                return page, target_id
+        time.sleep(0.1)
+    raise TimeoutError("Timed out waiting for the background ChatGPT tab.")
+
+
+def is_target_open(cdp_port: int, target_id: str) -> bool | None:
+    """Return None when the browser's target list cannot be queried."""
+    try:
+        response = httpx.get(f"{_cdp_http_url(cdp_port)}/json/list", timeout=0.8)
+        response.raise_for_status()
+        return any(item.get("id") == target_id for item in response.json())
+    except (httpx.HTTPError, ValueError, TypeError):
+        logger.warning("Unable to check whether the ChatGPT tab is open.")
+        return None
+
+
+def activate_voice_session(
+    anchor: str | None = None, cdp_port: int | None = None, *, track_tab: bool = False
+) -> str | tuple[str, str]:
+    """Open ChatGPT Voice in a background tab; optionally return its target ID."""
     from playwright.sync_api import sync_playwright
 
     cfg = load_config()
     effective_anchor = cfg.anchor if anchor is None else anchor
     is_default_anchor = effective_anchor.strip().lower() == "default"
     port = cdp_port if cdp_port is not None else cfg.cdp_port
-
     with _BROWSER_LOCK:
-        ensure_browser_running(port)
+        ensure_browser_running(port, background=True)
         with sync_playwright() as p:
             browser = p.chromium.connect_over_cdp(_cdp_http_url(port))
+            page = None
             try:
-                pages = _all_pages(browser)
-                page = None
-
-                if not is_default_anchor:
-                    target_url = resolve_anchor_url(effective_anchor)
-                    logger.info(
-                        "Target URL selected for trigger (anchor=%s): %s",
-                        effective_anchor,
-                        target_url,
-                    )
-                    normalized_target = target_url.rstrip("/")
-                    for pg in pages:
-                        if pg.url.rstrip("/") == normalized_target:
-                            page = pg
-                            break
-                    if page is None:
-                        page = _pick_or_create_page(browser)
-                        page.goto(target_url, wait_until="domcontentloaded")
-                else:
-                    # If any ChatGPT tab is already open, stay on the active ChatGPT tab.
-                    # Only fall back to the pinned default_session_url when no ChatGPT tab is open.
-                    page = _pick_active_chatgpt_page(pages)
-                    if page is not None:
-                        logger.info(
-                            "Target URL selected for trigger (anchor=default, open tab): %s",
-                            page.url,
-                        )
-                    else:
-                        default_url = get_default_session_url()
-                        page = _pick_or_create_page(browser)
-                        if default_url:
-                            logger.info(
-                                "Target URL selected for trigger (anchor=default, pinned default_session_url): %s",
-                                default_url,
-                            )
-                            try:
-                                page.goto(default_url, wait_until="domcontentloaded")
-                                page.wait_for_timeout(1000)
-                                if _page_has_conversation_error(page):
-                                    logger.info(
-                                        "Pinned default session %s unavailable; clearing and falling back to %s",
-                                        default_url,
-                                        DEFAULT_ANCHOR_URL,
-                                    )
-                                    set_default_session_url(None)
-                                    page.goto(DEFAULT_ANCHOR_URL, wait_until="domcontentloaded")
-                            except Exception as exc:
-                                logger.warning(
-                                    "Failed to open default_session_url %s (%s); falling back to %s",
-                                    default_url,
-                                    exc,
-                                    DEFAULT_ANCHOR_URL,
-                                )
-                                page.goto(DEFAULT_ANCHOR_URL, wait_until="domcontentloaded")
-                        else:
-                            logger.info(
-                                "Target URL selected for trigger (anchor=default, new): %s",
-                                DEFAULT_ANCHOR_URL,
-                            )
-                            page.goto(DEFAULT_ANCHOR_URL, wait_until="domcontentloaded")
-
+                page, target_id = _open_background_page(browser)
+                target_url = (
+                    (get_default_session_url() or DEFAULT_ANCHOR_URL)
+                    if is_default_anchor
+                    else resolve_anchor_url(effective_anchor)
+                )
+                page.goto(target_url, wait_until="domcontentloaded")
+                if (
+                    is_default_anchor
+                    and target_url != DEFAULT_ANCHOR_URL
+                    and _page_has_conversation_error(page)
+                ):
+                    raise RuntimeError(f"Saved default conversation is unavailable: {target_url}")
                 _grant_microphone_permission(browser, page)
-                _close_junk_tabs(browser, page)
-                page.bring_to_front()
-
-                clicked = False
-                if _is_voice_mode_active(page):
-                    logger.info("Voice Mode already active on %s; no click needed.", page.url)
-                else:
-                    clicked = _click_voice_mode_button(page, timeout_seconds=10.0)
-
+                if not _is_voice_mode_active(page) and not _click_voice_mode_button(
+                    page, timeout_seconds=10.0
+                ):
+                    raise RuntimeError("Could not start ChatGPT Voice Mode.")
                 _sync_chatgpt_linked_from_context(page.context)
-
                 current_url = page.url
                 if is_default_anchor and get_default_session_url() is None:
                     if _is_conversation_url(current_url):
                         set_default_session_url(current_url)
-                        logger.info("Pinned initial default_session_url: %s", current_url)
-                    elif clicked:
-                        _schedule_session_url_sync(port, delay_seconds=1.8)
-
-                return current_url
+                    else:
+                        pending = begin_default_session()
+                        _schedule_session_url_sync(port, target_id, pending)
+                return (current_url, target_id) if track_tab else current_url
+            except Exception:
+                if page is not None:
+                    page.close()
+                raise
             finally:
                 browser.close()

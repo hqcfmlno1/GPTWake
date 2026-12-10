@@ -6,7 +6,8 @@ import argparse
 import logging
 import os
 import threading
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -19,7 +20,7 @@ from pydantic import BaseModel
 
 from gptwake.browser import (
     is_cdp_running,
-    is_voice_mode_active_cdp,
+    is_target_open,
     open_login_window,
     refresh_chatgpt_linked_status,
     relink_chatgpt_account,
@@ -52,6 +53,14 @@ class DaemonState:
     last_wake_at: str | None = None
     server: uvicorn.Server | None = None
     engine: Any | None = None
+    capture_stop: threading.Event = field(default_factory=threading.Event)
+    capture_closed: threading.Event = field(default_factory=threading.Event)
+    session_lock: threading.Lock = field(default_factory=threading.Lock)
+    session_target: str | None = None
+    session_port: int | None = None
+
+    def __post_init__(self) -> None:
+        self.capture_closed.set()
 
 
 def configure_logging() -> None:
@@ -227,11 +236,10 @@ def create_app(state: DaemonState) -> FastAPI:
     @app.post("/api/trigger")
     def post_trigger() -> dict:
         try:
-            url = trigger_wake()
+            url = _start_session(state)
         except Exception as exc:
             logger.exception("Trigger failed")
             raise HTTPException(status_code=500, detail=str(exc)) from exc
-        state.last_wake_at = datetime.now(timezone.utc).isoformat()
         return {"triggered": True, "url": url}
 
     @app.post("/stop")
@@ -239,6 +247,7 @@ def create_app(state: DaemonState) -> FastAPI:
     def post_stop() -> dict:
         logger.info("Stop requested via HTTP API.")
         state.stop_event.set()
+        state.capture_stop.set()
         if state.server is not None:
             state.server.should_exit = True
         return {"stopping": True}
@@ -246,8 +255,34 @@ def create_app(state: DaemonState) -> FastAPI:
     return app
 
 
+def _start_session(state: DaemonState) -> str:
+    """Stop capture, then launch one tracked ChatGPT session."""
+    state.capture_stop.set()
+    with state.session_lock:
+        if state.session_target is not None:
+            raise RuntimeError("A ChatGPT session is already open.")
+        if not state.capture_closed.wait(timeout=5):
+            state.capture_stop.clear()
+            raise TimeoutError("Microphone did not stop before starting ChatGPT.")
+        if state.stop_event.is_set():
+            raise RuntimeError("The daemon is stopping.")
+        state.engine_state = "opening"
+        try:
+            port = load_config().cdp_port
+            url, target_id = trigger_wake(track_tab=True)
+            state.session_target = target_id
+            state.session_port = port
+            state.last_wake_at = datetime.now(timezone.utc).isoformat()
+            state.engine_state = "paused"
+            return url
+        except Exception:
+            state.capture_stop.clear()
+            state.engine_state = "listening"
+            raise
+
+
 def _engine_worker(state: DaemonState) -> None:
-    """Load WakeWordEngine and run the continuous microphone loop."""
+    """Pause capture during a session and start a fresh stream after its tab closes."""
     try:
         from gptwake.engine import WakeWordEngine
 
@@ -259,31 +294,56 @@ def _engine_worker(state: DaemonState) -> None:
             cpu_threads=cfg.cpu_threads,
             input_device=cfg.input_device,
         )
-        if state.stop_event.is_set():
-            state.engine_state = "stopped"
-            return
-
         state.engine = engine
-        state.engine_state = "listening"
+        unavailable_since = None
+        while not state.stop_event.is_set():
+            if state.capture_stop.is_set():
+                with state.session_lock:
+                    target, port = state.session_target, state.session_port
+                if target is None:
+                    state.stop_event.wait(0.1)
+                    continue
+                present = is_target_open(port, target)
+                if present is None:
+                    unavailable_since = unavailable_since or time.monotonic()
+                    if time.monotonic() - unavailable_since < 3:
+                        state.stop_event.wait(0.25)
+                        continue
+                    present = False
+                else:
+                    unavailable_since = None
+                if not present:
+                    with state.session_lock:
+                        if state.session_target == target:
+                            state.session_target = None
+                            state.session_port = None
+                            state.capture_stop.clear()
+                    continue
+                state.stop_event.wait(0.25)
+                continue
 
-        def _on_wake(_score: float) -> None:
-            current_cfg = load_config()
-            if is_voice_mode_active_cdp(current_cfg.cdp_port):
-                logger.info(
-                    "Wake word ignored (score=%.4f): Voice Mode is currently active.",
-                    _score,
-                )
-                return
-            trigger_wake()
-            state.last_wake_at = datetime.now(timezone.utc).isoformat()
-
-        engine.run_loop(state.stop_event, _on_wake)
-        state.engine = None
+            with state.session_lock:
+                if state.capture_stop.is_set() or state.stop_event.is_set():
+                    continue
+                state.capture_closed.clear()
+                state.engine_state = "listening"
+            try:
+                detected = engine.run_loop(state.capture_stop, lambda _score: True)
+            finally:
+                state.capture_closed.set()
+            if detected and not state.stop_event.is_set():
+                try:
+                    _start_session(state)
+                except Exception:
+                    logger.exception("Failed to start ChatGPT session")
         state.engine_state = "stopped"
     except Exception as exc:
         logger.exception("Wake-word engine failed")
         state.engine_state = "error"
         state.engine_error = str(exc)
+    finally:
+        state.capture_closed.set()
+        state.engine = None
 
 
 def run_daemon(port: int | None = None) -> None:
@@ -319,6 +379,7 @@ def run_daemon(port: int | None = None) -> None:
         server.run()
     finally:
         stop_event.set()
+        state.capture_stop.set()
         if pid_file.is_file():
             try:
                 if pid_file.read_text(encoding="utf-8").strip() == str(os.getpid()):

@@ -178,8 +178,8 @@ class WakeWordEngine:
     def run_loop(
         self,
         stop_event: threading.Event,
-        on_wake: Callable[[float], None],
-    ) -> None:
+        on_wake: Callable[[float], bool | None],
+    ) -> bool:
         """Continuously listen to the microphone and invoke on_wake on detection."""
         rate = microphone_rate(self.input_device)
         capture_window = round(WINDOW_SAMPLES * rate / SAMPLE_RATE)
@@ -194,11 +194,15 @@ class WakeWordEngine:
         with sd.InputStream(
             device=self.input_device, samplerate=rate, channels=1, dtype="float32"
         ) as stream:
-            window, overflow = stream.read(capture_window)
+            window = np.empty((0, 1), dtype=np.float32)
             while not stop_event.is_set():
-                if overflow:
-                    logger.warning("Audio input overflow; resetting rolling window.")
-                    window, overflow = stream.read(capture_window)
+                if len(window) < capture_window:
+                    frames, overflow = stream.read(min(capture_hop, capture_window - len(window)))
+                    if overflow:
+                        logger.warning("Audio input overflow; resetting rolling window.")
+                        window = np.empty((0, 1), dtype=np.float32)
+                        continue
+                    window = np.concatenate((window, frames), axis=0)
                     continue
 
                 mono = window[:, 0]
@@ -207,6 +211,8 @@ class WakeWordEngine:
                     mono = mono[:WINDOW_SAMPLES]
 
                 score = self.score_window(mono)
+                if stop_event.is_set():
+                    break
                 if score >= self.threshold:
                     now = time.monotonic()
                     elapsed = now - last_trigger_time
@@ -214,7 +220,8 @@ class WakeWordEngine:
                         last_trigger_time = now
                         logger.info("Wake word detected (score=%.4f)", score)
                         try:
-                            on_wake(score)
+                            if on_wake(score):
+                                return True
                         except Exception:
                             logger.exception("Error inside on_wake callback")
                     else:
@@ -224,6 +231,13 @@ class WakeWordEngine:
                             self.cooldown_seconds,
                         )
 
+                if stop_event.is_set():
+                    break
                 frames, overflow = stream.read(capture_hop)
-                window = np.concatenate((window[capture_hop:], frames), axis=0)
+                if overflow:
+                    logger.warning("Audio input overflow; resetting rolling window.")
+                    window = np.empty((0, 1), dtype=np.float32)
+                else:
+                    window = np.concatenate((window[capture_hop:], frames), axis=0)
         logger.info("Microphone listening loop stopped.")
+        return False
