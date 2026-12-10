@@ -233,10 +233,8 @@ def launch_browser(cdp_port: int | None = None, *, background: bool = False) -> 
         "--disable-session-crashed-bubble",
         "--hide-crash-restore-bubble",
         "--disable-features=ChromeWhatsNewUI",
-        "about:blank",
     ]
-    if background:
-        cmd.insert(-1, "--start-minimized")
+    cmd.append("--no-startup-window" if background else "about:blank")
     logger.info("Launching browser for CDP on port %d: %s", port, exe)
 
     popen_kwargs: dict = {
@@ -624,11 +622,23 @@ def relink_chatgpt_account(cdp_port: int | None = None) -> str:
 
 def _open_background_page(browser):
     """Create a page without activating it and return it with its CDP target ID."""
+    first_window = not _all_pages(browser)
+    params = {"url": "about:blank", "background": True}
+    if first_window:
+        params.update(newWindow=True, windowState="minimized")
     cdp = browser.new_browser_cdp_session()
     try:
-        target_id = cdp.send("Target.createTarget", {"url": "about:blank", "background": True})[
-            "targetId"
-        ]
+        target_id = cdp.send("Target.createTarget", params)["targetId"]
+        if first_window:
+            try:
+                window = cdp.send("Browser.getWindowForTarget", {"targetId": target_id})
+                if window["bounds"]["windowState"] != "minimized":
+                    cdp.send(
+                        "Browser.setWindowBounds",
+                        {"windowId": window["windowId"], "bounds": {"windowState": "minimized"}},
+                    )
+            except Exception:
+                logger.warning("Could not minimize the new ChatGPT window.", exc_info=True)
     finally:
         cdp.detach()
     deadline = time.monotonic() + 10
@@ -651,6 +661,9 @@ def is_target_open(cdp_port: int, target_id: str) -> bool | None:
         response = httpx.get(f"{_cdp_http_url(cdp_port)}/json/list", timeout=0.8)
         response.raise_for_status()
         return any(item.get("id") == target_id for item in response.json())
+    except httpx.ConnectError:
+        # Closing the last tab can stop the browser and its local CDP endpoint.
+        return False
     except (httpx.HTTPError, ValueError, TypeError):
         logger.warning("Unable to check whether the ChatGPT tab is open.")
         return None

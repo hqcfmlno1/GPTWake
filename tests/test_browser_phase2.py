@@ -181,6 +181,21 @@ def test_launch_browser_creates_first_run_and_passes_anti_promo_flags(tmp_path, 
     assert "about:blank" in cmd
 
 
+def test_background_launch_starts_without_a_blank_tab(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "user_data_dir", lambda _app: str(tmp_path))
+    monkeypatch.setattr(config, "user_config_dir", lambda _app: str(tmp_path / "cfg"))
+
+    with (
+        patch("gptwake.browser.find_browser_executable", return_value="chrome.exe"),
+        patch("gptwake.browser.subprocess.Popen") as popen,
+    ):
+        browser.launch_browser(9222, background=True)
+
+    command = popen.call_args.args[0]
+    assert "--no-startup-window" in command
+    assert "about:blank" not in command
+
+
 def test_activate_voice_session_skips_click_when_already_active(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "user_data_dir", lambda _app: str(tmp_path))
     monkeypatch.setattr(config, "user_config_dir", lambda _app: str(tmp_path))

@@ -210,3 +210,49 @@ def test_background_tab_is_created_without_activation():
         "Target.createTarget", {"url": "about:blank", "background": True}
     )
     page.bring_to_front.assert_not_called()
+
+
+def test_first_background_window_is_minimized():
+    from unittest.mock import MagicMock, call
+
+    from gptwake import browser
+
+    page = MagicMock()
+    page.context.new_cdp_session.return_value.send.return_value = {
+        "targetInfo": {"targetId": "first-tab"}
+    }
+    remote = MagicMock()
+    cdp = remote.new_browser_cdp_session.return_value
+    cdp.send.side_effect = [
+        {"targetId": "first-tab"},
+        {"windowId": 1, "bounds": {"windowState": "normal"}},
+        {},
+    ]
+    with patch("gptwake.browser._all_pages", side_effect=[[], [page]]):
+        assert browser._open_background_page(remote) == (page, "first-tab")
+
+    assert cdp.send.call_args_list == [
+        call(
+            "Target.createTarget",
+            {
+                "url": "about:blank",
+                "background": True,
+                "newWindow": True,
+                "windowState": "minimized",
+            },
+        ),
+        call("Browser.getWindowForTarget", {"targetId": "first-tab"}),
+        call("Browser.setWindowBounds", {"windowId": 1, "bounds": {"windowState": "minimized"}}),
+    ]
+
+
+def test_target_closes_when_browser_endpoint_is_gone():
+    import httpx
+
+    from gptwake import browser
+
+    with patch("gptwake.browser.httpx.get", side_effect=httpx.ConnectError("Connection refused")):
+        assert browser.is_target_open(9222, "closed-tab") is False
+
+    with patch("gptwake.browser.httpx.get", side_effect=httpx.ReadTimeout("Still waiting")):
+        assert browser.is_target_open(9222, "open-tab") is None
