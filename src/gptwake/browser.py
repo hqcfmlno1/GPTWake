@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlparse
 
 import httpx
@@ -60,6 +61,10 @@ VOICE_START_SELECTORS: tuple[str, ...] = (
 
 VOICE_ACTIVE_COMBINED = ", ".join(VOICE_ACTIVE_SELECTORS)
 VOICE_START_COMBINED = ", ".join(VOICE_START_SELECTORS)
+_VOICE_MODE_VISIBLE = (
+    f"() => Array.from(document.querySelectorAll({json.dumps(VOICE_ACTIVE_COMBINED)}))"
+    ".some(el => el.offsetParent !== null || el.getClientRects().length > 0)"
+)
 
 
 def _detect_os_default_browser() -> str | None:
@@ -455,56 +460,50 @@ def _schedule_session_url_sync(port: int, target_id: str, pending: str) -> None:
     threading.Thread(target=_worker, name="gptwake-session-sync", daemon=True).start()
 
 
-def is_voice_mode_active_cdp(cdp_port: int | None = None) -> bool:
-    """Fast check (~15ms) via CDP WebSocket whether Voice Mode is currently active on any ChatGPT tab."""
-    port = cdp_port if cdp_port is not None else load_config().cdp_port
-    try:
-        from websockets.sync.client import connect
-    except ImportError:
-        return False
+def voice_session_status(
+    port: int, target_id: str
+) -> Literal["active", "inactive", "closed", "unknown"]:
+    """Check Voice Mode on the tab opened for this wake session."""
+    from websockets.sync.client import connect
 
     try:
-        resp = httpx.get(f"{_cdp_http_url(port)}/json/list", timeout=0.5)
-        if resp.status_code != 200:
-            return False
-        targets = resp.json()
-    except Exception:
-        return False
+        response = httpx.get(f"{_cdp_http_url(port)}/json/list", timeout=0.8)
+        response.raise_for_status()
+        target = next((item for item in response.json() if item.get("id") == target_id), None)
+    except httpx.ConnectError:
+        # Closing the last tab can stop the browser and its local CDP endpoint.
+        return "closed"
+    except (httpx.HTTPError, ValueError, TypeError):
+        logger.debug("Unable to check the ChatGPT tab.", exc_info=True)
+        return "unknown"
 
-    selector_js = json.dumps(VOICE_ACTIVE_COMBINED)
-    expr = (
-        f"Array.from(document.querySelectorAll({selector_js}))"
-        ".some(el => el.offsetParent !== null || el.getClientRects().length > 0)"
-    )
+    if target is None or not _is_chatgpt_url(target.get("url", "")):
+        return "closed"
+    ws_url = target.get("webSocketDebuggerUrl")
+    if not ws_url:
+        return "unknown"
 
-    for target in targets:
-        if target.get("type") != "page":
-            continue
-        url = str(target.get("url", ""))
-        ws_url = target.get("webSocketDebuggerUrl")
-        if not ws_url or not _is_chatgpt_url(url):
-            continue
-        try:
-            with connect(ws_url, open_timeout=0.8, close_timeout=0.8) as ws:
-                ws.send(
-                    json.dumps(
-                        {
-                            "id": 1,
-                            "method": "Runtime.evaluate",
-                            "params": {"expression": expr, "returnByValue": True},
-                        }
-                    )
+    try:
+        with connect(ws_url, open_timeout=0.8, close_timeout=0.2) as ws:
+            ws.send(
+                json.dumps(
+                    {
+                        "id": 1,
+                        "method": "Runtime.evaluate",
+                        "params": {
+                            "expression": f"({_VOICE_MODE_VISIBLE})()",
+                            "returnByValue": True,
+                        },
+                    }
                 )
-                for _ in range(10):
-                    msg = json.loads(ws.recv(timeout=0.8))
-                    if msg.get("id") == 1:
-                        val = msg.get("result", {}).get("result", {}).get("value")
-                        if val is True:
-                            return True
-                        break
-        except Exception as exc:
-            logger.debug("CDP WebSocket voice-active check failed for %s: %s", url, exc)
-    return False
+            )
+            message = json.loads(ws.recv(timeout=0.8))
+            value = message.get("result", {}).get("result", {}).get("value")
+            if message.get("id") == 1 and isinstance(value, bool):
+                return "active" if value else "inactive"
+    except Exception:
+        logger.debug("Unable to check Voice Mode.", exc_info=True)
+    return "unknown"
 
 
 def _page_has_conversation_error(page) -> bool:
@@ -655,20 +654,6 @@ def _open_background_page(browser):
     raise TimeoutError("Timed out waiting for the background ChatGPT tab.")
 
 
-def is_target_open(cdp_port: int, target_id: str) -> bool | None:
-    """Return None when the browser's target list cannot be queried."""
-    try:
-        response = httpx.get(f"{_cdp_http_url(cdp_port)}/json/list", timeout=0.8)
-        response.raise_for_status()
-        return any(item.get("id") == target_id for item in response.json())
-    except httpx.ConnectError:
-        # Closing the last tab can stop the browser and its local CDP endpoint.
-        return False
-    except (httpx.HTTPError, ValueError, TypeError):
-        logger.warning("Unable to check whether the ChatGPT tab is open.")
-        return None
-
-
 def activate_voice_session(
     anchor: str | None = None, cdp_port: int | None = None, *, track_tab: bool = False
 ) -> str | tuple[str, str]:
@@ -703,6 +688,9 @@ def activate_voice_session(
                     page, timeout_seconds=10.0
                 ):
                     raise RuntimeError("Could not start ChatGPT Voice Mode.")
+                if track_tab:
+                    # Playwright's default animation-frame polling can stall in a background tab.
+                    page.wait_for_function(_VOICE_MODE_VISIBLE, polling=150, timeout=10_000)
                 _sync_chatgpt_linked_from_context(page.context)
                 current_url = page.url
                 if is_default_anchor and get_default_session_url() is None:

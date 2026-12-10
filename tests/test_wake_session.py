@@ -2,6 +2,7 @@ from threading import Event
 from unittest.mock import patch
 
 import numpy as np
+import pytest
 
 from gptwake.engine import WINDOW_SAMPLES, WakeWordEngine
 
@@ -135,15 +136,15 @@ def test_session_stops_capture_before_activation():
     assert state.session_target == "target-1"
 
 
-def test_worker_pauses_until_tracked_tab_closes_and_restarts():
+@pytest.mark.parametrize("end_status", ["inactive", "closed"])
+def test_worker_restarts_capture_when_voice_ends_or_tab_closes(end_status):
     import threading
     import time
 
     from gptwake import daemon
 
     state = daemon.DaemonState(port=8765, stop_event=Event())
-    tab_open = Event()
-    tab_open.set()
+    voice_ended = Event()
     resumed = Event()
     calls = []
 
@@ -159,14 +160,14 @@ def test_worker_pauses_until_tracked_tab_closes_and_restarts():
             stop_event.wait(timeout=2)
             return False
 
-    def target_open(port, target):
+    def session_status(port, target):
         assert target == "target-1"
-        return tab_open.is_set()
+        return end_status if voice_ended.is_set() else "active"
 
     with (
         patch("gptwake.engine.WakeWordEngine", FakeEngine),
         patch("gptwake.daemon.trigger_wake", return_value=("https://chatgpt.com", "target-1")),
-        patch("gptwake.daemon.is_target_open", side_effect=target_open),
+        patch("gptwake.daemon.voice_session_status", side_effect=session_status),
     ):
         worker = threading.Thread(target=daemon._engine_worker, args=(state,))
         worker.start()
@@ -178,7 +179,7 @@ def test_worker_pauses_until_tracked_tab_closes_and_restarts():
             assert state.capture_closed.is_set()
             assert not resumed.wait(0.3)
             assert calls == [0]
-            tab_open.clear()
+            voice_ended.set()
             assert resumed.wait(2)
             assert calls == [0, 1]
         finally:
@@ -252,7 +253,7 @@ def test_target_closes_when_browser_endpoint_is_gone():
     from gptwake import browser
 
     with patch("gptwake.browser.httpx.get", side_effect=httpx.ConnectError("Connection refused")):
-        assert browser.is_target_open(9222, "closed-tab") is False
+        assert browser.voice_session_status(9222, "closed-tab") == "closed"
 
     with patch("gptwake.browser.httpx.get", side_effect=httpx.ReadTimeout("Still waiting")):
-        assert browser.is_target_open(9222, "open-tab") is None
+        assert browser.voice_session_status(9222, "open-tab") == "unknown"
