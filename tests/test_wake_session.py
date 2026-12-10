@@ -2,6 +2,7 @@ from threading import Event
 from unittest.mock import patch
 
 import numpy as np
+import pytest
 
 from gptwake.engine import WINDOW_SAMPLES, WakeWordEngine
 
@@ -135,15 +136,15 @@ def test_session_stops_capture_before_activation():
     assert state.session_target == "target-1"
 
 
-def test_worker_pauses_until_tracked_tab_closes_and_restarts():
+@pytest.mark.parametrize("end_status", ["inactive", "closed"])
+def test_worker_restarts_capture_when_voice_ends_or_tab_closes(end_status):
     import threading
     import time
 
     from gptwake import daemon
 
     state = daemon.DaemonState(port=8765, stop_event=Event())
-    tab_open = Event()
-    tab_open.set()
+    voice_ended = Event()
     resumed = Event()
     calls = []
 
@@ -159,14 +160,14 @@ def test_worker_pauses_until_tracked_tab_closes_and_restarts():
             stop_event.wait(timeout=2)
             return False
 
-    def target_open(port, target):
+    def session_status(port, target):
         assert target == "target-1"
-        return tab_open.is_set()
+        return end_status if voice_ended.is_set() else "active"
 
     with (
         patch("gptwake.engine.WakeWordEngine", FakeEngine),
         patch("gptwake.daemon.trigger_wake", return_value=("https://chatgpt.com", "target-1")),
-        patch("gptwake.daemon.is_target_open", side_effect=target_open),
+        patch("gptwake.daemon.voice_session_status", side_effect=session_status),
     ):
         worker = threading.Thread(target=daemon._engine_worker, args=(state,))
         worker.start()
@@ -178,7 +179,7 @@ def test_worker_pauses_until_tracked_tab_closes_and_restarts():
             assert state.capture_closed.is_set()
             assert not resumed.wait(0.3)
             assert calls == [0]
-            tab_open.clear()
+            voice_ended.set()
             assert resumed.wait(2)
             assert calls == [0, 1]
         finally:
@@ -210,3 +211,49 @@ def test_background_tab_is_created_without_activation():
         "Target.createTarget", {"url": "about:blank", "background": True}
     )
     page.bring_to_front.assert_not_called()
+
+
+def test_first_background_window_is_minimized():
+    from unittest.mock import MagicMock, call
+
+    from gptwake import browser
+
+    page = MagicMock()
+    page.context.new_cdp_session.return_value.send.return_value = {
+        "targetInfo": {"targetId": "first-tab"}
+    }
+    remote = MagicMock()
+    cdp = remote.new_browser_cdp_session.return_value
+    cdp.send.side_effect = [
+        {"targetId": "first-tab"},
+        {"windowId": 1, "bounds": {"windowState": "normal"}},
+        {},
+    ]
+    with patch("gptwake.browser._all_pages", side_effect=[[], [page]]):
+        assert browser._open_background_page(remote) == (page, "first-tab")
+
+    assert cdp.send.call_args_list == [
+        call(
+            "Target.createTarget",
+            {
+                "url": "about:blank",
+                "background": True,
+                "newWindow": True,
+                "windowState": "minimized",
+            },
+        ),
+        call("Browser.getWindowForTarget", {"targetId": "first-tab"}),
+        call("Browser.setWindowBounds", {"windowId": 1, "bounds": {"windowState": "minimized"}}),
+    ]
+
+
+def test_target_closes_when_browser_endpoint_is_gone():
+    import httpx
+
+    from gptwake import browser
+
+    with patch("gptwake.browser.httpx.get", side_effect=httpx.ConnectError("Connection refused")):
+        assert browser.voice_session_status(9222, "closed-tab") == "closed"
+
+    with patch("gptwake.browser.httpx.get", side_effect=httpx.ReadTimeout("Still waiting")):
+        assert browser.voice_session_status(9222, "open-tab") == "unknown"

@@ -6,6 +6,7 @@ import inspect
 import threading
 from unittest.mock import MagicMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from gptwake import browser, config, daemon, trigger
@@ -119,20 +120,28 @@ def test_refresh_chatgpt_linked_status_uses_cdp_ws_without_playwright(tmp_path, 
         assert config.is_chatgpt_linked() is True
 
 
-def test_is_voice_mode_active_cdp_detects_active_tab():
+@pytest.mark.parametrize(("value", "expected"), [(True, "active"), (False, "inactive")])
+def test_voice_session_status_checks_only_the_tracked_tab(value, expected):
     fake_resp = MagicMock()
     fake_resp.status_code = 200
     fake_resp.json.return_value = [
         {
+            "id": "other",
+            "type": "page",
+            "url": "https://chatgpt.com/c/other",
+            "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/2",
+        },
+        {
+            "id": "tracked",
             "type": "page",
             "url": "https://chatgpt.com/c/active-1",
             "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/1",
-        }
+        },
     ]
 
     fake_ws = MagicMock()
     fake_ws.recv.return_value = (
-        '{"id": 1, "result": {"result": {"type": "boolean", "value": true}}}'
+        '{"id": 1, "result": {"result": {"type": "boolean", "value": ' + str(value).lower() + "}}}"
     )
     fake_ws_cm = MagicMock()
     fake_ws_cm.__enter__.return_value = fake_ws
@@ -140,9 +149,14 @@ def test_is_voice_mode_active_cdp_detects_active_tab():
 
     with (
         patch("gptwake.browser.httpx.get", return_value=fake_resp),
-        patch("websockets.sync.client.connect", return_value=fake_ws_cm),
+        patch("websockets.sync.client.connect", return_value=fake_ws_cm) as connect,
     ):
-        assert browser.is_voice_mode_active_cdp(9222) is True
+        assert browser.voice_session_status(9222, "tracked") == expected
+        assert browser.voice_session_status(9222, "missing") == "closed"
+
+    connect.assert_called_once_with(
+        "ws://127.0.0.1:9222/devtools/page/1", open_timeout=0.8, close_timeout=0.2
+    )
 
 
 def test_find_browser_respects_os_default_and_config(monkeypatch):
@@ -179,6 +193,21 @@ def test_launch_browser_creates_first_run_and_passes_anti_promo_flags(tmp_path, 
     assert "--no-first-run" in cmd
     assert "--disable-features=ChromeWhatsNewUI" in cmd
     assert "about:blank" in cmd
+
+
+def test_background_launch_starts_without_a_blank_tab(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "user_data_dir", lambda _app: str(tmp_path))
+    monkeypatch.setattr(config, "user_config_dir", lambda _app: str(tmp_path / "cfg"))
+
+    with (
+        patch("gptwake.browser.find_browser_executable", return_value="chrome.exe"),
+        patch("gptwake.browser.subprocess.Popen") as popen,
+    ):
+        browser.launch_browser(9222, background=True)
+
+    command = popen.call_args.args[0]
+    assert "--no-startup-window" in command
+    assert "about:blank" not in command
 
 
 def test_activate_voice_session_skips_click_when_already_active(tmp_path, monkeypatch):
@@ -463,8 +492,6 @@ def test_pinned_default_is_preserved_when_unavailable(tmp_path, monkeypatch):
         patch("gptwake.browser._open_background_page", return_value=(page, "target-1")),
         patch("playwright.sync_api.sync_playwright", return_value=manager),
     ):
-        import pytest
-
         with pytest.raises(RuntimeError, match="Saved default conversation is unavailable"):
             browser.activate_voice_session(anchor="default")
 

@@ -6,7 +6,6 @@ import argparse
 import logging
 import os
 import threading
-import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
@@ -20,10 +19,10 @@ from pydantic import BaseModel
 
 from gptwake.browser import (
     is_cdp_running,
-    is_target_open,
     open_login_window,
     refresh_chatgpt_linked_status,
     relink_chatgpt_account,
+    voice_session_status,
 )
 from gptwake.config import (
     DEFAULT_THRESHOLD,
@@ -282,7 +281,7 @@ def _start_session(state: DaemonState) -> str:
 
 
 def _engine_worker(state: DaemonState) -> None:
-    """Pause capture during a session and start a fresh stream after its tab closes."""
+    """Pause capture during Voice Mode and start a fresh stream when it ends."""
     try:
         from gptwake.engine import WakeWordEngine
 
@@ -295,29 +294,24 @@ def _engine_worker(state: DaemonState) -> None:
             input_device=cfg.input_device,
         )
         state.engine = engine
-        unavailable_since = None
+        inactive_checks = 0
         while not state.stop_event.is_set():
             if state.capture_stop.is_set():
                 with state.session_lock:
                     target, port = state.session_target, state.session_port
-                if target is None:
+                if target is None or port is None:
                     state.stop_event.wait(0.1)
                     continue
-                present = is_target_open(port, target)
-                if present is None:
-                    unavailable_since = unavailable_since or time.monotonic()
-                    if time.monotonic() - unavailable_since < 3:
-                        state.stop_event.wait(0.25)
-                        continue
-                    present = False
-                else:
-                    unavailable_since = None
-                if not present:
+                status = voice_session_status(port, target)
+                # Allow for a brief disappearance of the controls during a UI update.
+                inactive_checks = inactive_checks + 1 if status == "inactive" else 0
+                if status == "closed" or inactive_checks >= 2:
                     with state.session_lock:
                         if state.session_target == target:
                             state.session_target = None
                             state.session_port = None
                             state.capture_stop.clear()
+                    inactive_checks = 0
                     continue
                 state.stop_event.wait(0.25)
                 continue
