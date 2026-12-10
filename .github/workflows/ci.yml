@@ -46,6 +46,7 @@ jobs:
       - name: Install Linux audio libraries
         if: runner.os == 'Linux'
         run: |
+          sudo apt-get update
           sudo apt-get install -y libportaudio2 libsndfile1 pulseaudio
           pulseaudio --start --exit-idle-time=-1
       - uses: astral-sh/setup-uv@v6
@@ -65,6 +66,7 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
       - name: Install Linux audio libraries
         run: |
+          sudo apt-get update
           sudo apt-get install -y libportaudio2 pulseaudio
           pulseaudio --start --exit-idle-time=-1
       - uses: astral-sh/setup-uv@v6
