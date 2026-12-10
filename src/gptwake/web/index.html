@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="vi">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -242,13 +242,13 @@
     <header>
       <div>
         <h1>GPTWake</h1>
-        <p>Bảng điều khiển Wake-Word &amp; ChatGPT Voice Mode</p>
+        <p>Wake word detection and ChatGPT Voice</p>
       </div>
-      <div class="meta" id="daemonMeta">Đang tải trạng thái...</div>
+      <div class="meta" id="daemonMeta">Loading status...</div>
     </header>
 
     <section class="card">
-      <h2>Trạng thái hệ thống</h2>
+      <h2>System status</h2>
       <div class="grid">
         <div class="stat">
           <div class="stat-label">Daemon</div>
@@ -259,52 +259,49 @@
           <div class="stat-value" id="engineStatus"><span class="dot dot-gray"></span><span>...</span></div>
         </div>
         <div class="stat">
-          <div class="stat-label">Trình duyệt CDP</div>
+          <div class="stat-label">Browser connection</div>
           <div class="stat-value" id="browserStatus"><span class="dot dot-gray"></span><span>...</span></div>
         </div>
       </div>
       <div class="meta" id="engineError" style="display:none; color:#fca5a5;"></div>
-      <div class="meta">Lần kích hoạt gần nhất: <span id="lastWake">—</span></div>
+      <div class="meta">Last wake: <span id="lastWake">—</span></div>
       <div class="row">
-        <button class="btn-primary" id="btnTrigger" onclick="triggerWake()">Test Trigger</button>
-        <button class="btn-danger" id="btnStop" onclick="stopDaemon()">Dừng Daemon</button>
+        <button class="btn-danger" id="btnStop" onclick="stopDaemon()">Stop GPTWake</button>
       </div>
     </section>
 
     <section class="card">
       <div class="row" style="justify-content: space-between;">
-        <h2>Kết nối ChatGPT</h2>
+        <h2>ChatGPT account</h2>
         <div class="stat-value" id="linkStatus" style="margin-top:0; font-size:0.88rem;">
-          <span class="dot dot-gray"></span><span>Chưa liên kết</span>
+          <span class="dot dot-gray"></span><span>Not linked</span>
         </div>
       </div>
       <p class="meta">
-        Mở trình duyệt dùng profile riêng của GPTWake để đăng nhập ChatGPT một lần duy nhất.
-        Cookies và phiên đăng nhập sẽ được giữ lại cho các lần gọi Voice Mode tự động.
+        Sign in to ChatGPT in the browser window GPTWake opens. GPTWake saves your session for future Voice Mode activations.
       </p>
       <div class="row">
-        <button class="btn-secondary" id="btnLogin" onclick="openLogin()">Đăng nhập ChatGPT</button>
-        <button class="btn-secondary" id="btnRelink" style="display:none;" onclick="relinkAccount()">Liên kết tài khoản mới</button>
+        <button class="btn-secondary" id="btnLogin" onclick="openLogin()">Sign in to ChatGPT</button>
+        <button class="btn-secondary" id="btnRelink" style="display:none;" onclick="relinkAccount()">Switch account</button>
       </div>
     </section>
 
     <section class="card">
-      <h2>Quản lý Anchor &amp; Phiên chat</h2>
-      <div class="meta">Anchor hiện tại: <code id="currentAnchor">—</code></div>
-      <div class="meta">Phiên chat Default đã ghim: <code id="lastSession">—</code></div>
+      <h2>Chat anchor</h2>
+      <div class="meta">Current anchor: <code id="currentAnchor">—</code></div>
+      <div class="meta">Pinned default chat: <code id="lastSession">—</code></div>
       <div class="row">
-        <input type="text" id="anchorInput" placeholder="https://chatgpt.com hoặc https://chatgpt.com/c/..." />
-        <button class="btn-primary" onclick="saveAnchor()">Lưu</button>
-        <button class="btn-secondary" onclick="resetAnchor()">Reset về Default (Phiên mới)</button>
+        <input type="text" id="anchorInput" placeholder="https://chatgpt.com/c/..." />
+        <button class="btn-primary" onclick="saveAnchor()">Save</button>
+        <button class="btn-secondary" onclick="resetAnchor()">Reset anchor</button>
       </div>
     </section>
 
     <section class="card">
-      <h2>Cài đặt</h2>
+      <h2>Settings</h2>
       <div class="switch-row">
         <div>
-          <div style="font-weight: 600;">Autostart khi đăng nhập máy</div>
-          <div class="meta">Tự động khởi chạy daemon GPTWake khi mở máy.</div>
+          <div style="font-weight: 600;">Start GPTWake at sign-in</div>
         </div>
         <label class="switch">
           <input type="checkbox" id="autostartToggle" onchange="toggleAutostart(this.checked)" />
@@ -314,11 +311,11 @@
       <hr style="border: none; border-top: 1px solid var(--border);" />
       <div>
         <div class="row" style="justify-content: space-between; margin-bottom: 6px;">
-          <div style="font-weight: 600;">Ngưỡng kích hoạt Wake-word (Threshold)</div>
+          <div style="font-weight: 600;">Wake word threshold</div>
           <code id="thresholdValue" style="color: var(--info); font-weight: 600;">0.78</code>
         </div>
         <div class="meta" style="margin-bottom: 10px;">
-          Thấp hơn = nhạy hơn (dễ kích hoạt nhầm) • Cao hơn = chặt hơn (ít kích hoạt nhầm). Áp dụng ngay không cần khởi động lại daemon.
+          Lower values make detection more sensitive. Higher values reduce false activations.
         </div>
         <div class="row">
           <input
@@ -331,8 +328,8 @@
             style="flex: 1; accent-color: var(--primary);"
             oninput="onThresholdInput(this.value)"
           />
-          <button class="btn-primary" onclick="saveThreshold()">Lưu</button>
-          <button class="btn-secondary" onclick="resetThreshold()">Mặc định</button>
+          <button class="btn-primary" onclick="saveThreshold()">Save</button>
+          <button class="btn-secondary" onclick="resetThreshold()">Restore default</button>
         </div>
       </div>
     </section>
@@ -374,43 +371,43 @@
       try {
         const s = await api("/api/status");
         document.getElementById("daemonMeta").textContent = `PID ${s.pid} • Port ${s.port} • CDP ${s.cdp_port}`;
-        setBadge("daemonStatus", "Đang chạy", "dot-green");
+        setBadge("daemonStatus", "Running", "dot-green");
 
         const engDot = s.engine_state === "listening" ? "dot-green" :
                        ["loading", "opening", "paused"].includes(s.engine_state) ? "dot-yellow" :
                        s.engine_state === "error" ? "dot-red" : "dot-gray";
         const engineLabels = {
-          listening: "Đang nghe",
-          loading: "Đang tải",
-          opening: "Đang mở ChatGPT",
-          paused: "Tạm dừng khi ChatGPT Voice đang chạy",
-          error: "Lỗi",
-          stopped: "Đã dừng",
+          listening: "Listening",
+          loading: "Loading",
+          opening: "Opening ChatGPT",
+          paused: "Paused during ChatGPT Voice",
+          error: "Error",
+          stopped: "Stopped",
         };
         setBadge("engineStatus", engineLabels[s.engine_state] || s.engine_state || "unknown", engDot);
 
         const errEl = document.getElementById("engineError");
         if (s.engine_error) {
           errEl.style.display = "block";
-          errEl.textContent = `Lỗi engine: ${s.engine_error}`;
+          errEl.textContent = `Wake engine error: ${s.engine_error}`;
         } else {
           errEl.style.display = "none";
         }
 
         setBadge(
           "browserStatus",
-          s.browser_connected ? "Đã kết nối" : "Chưa kết nối",
+          s.browser_connected ? "Connected" : "Disconnected",
           s.browser_connected ? "dot-green" : "dot-gray"
         );
 
         document.getElementById("lastWake").textContent = s.last_wake_at
-          ? new Date(s.last_wake_at).toLocaleString("vi-VN")
-          : "Chưa có";
+          ? new Date(s.last_wake_at).toLocaleString("en")
+          : "None yet";
 
         document.getElementById("currentAnchor").textContent =
           s.anchor === "default" ? `default (${s.resolved_anchor})` : s.anchor;
         document.getElementById("lastSession").textContent =
-          s.default_session_url || s.last_session_url || "Chưa ghim";
+          s.default_session_url || s.last_session_url || "None";
         document.getElementById("autostartToggle").checked = Boolean(s.autostart);
 
         if (typeof s.default_threshold === "number") {
@@ -422,29 +419,14 @@
         }
 
         const linked = Boolean(s.chatgpt_linked);
-        setBadge("linkStatus", linked ? "Đã liên kết" : "Chưa liên kết", linked ? "dot-green" : "dot-gray");
+        setBadge("linkStatus", linked ? "Linked" : "Not linked", linked ? "dot-green" : "dot-gray");
         document.getElementById("btnLogin").style.display = linked ? "none" : "inline-block";
         document.getElementById("btnRelink").style.display = linked ? "inline-block" : "none";
       } catch (err) {
-        setBadge("daemonStatus", "Không kết nối được", "dot-red");
+        setBadge("daemonStatus", "Unavailable", "dot-red");
         setBadge("engineStatus", "—", "dot-gray");
         setBadge("browserStatus", "—", "dot-gray");
-        document.getElementById("daemonMeta").textContent = "Daemon đã dừng hoặc không phản hồi";
-      }
-    }
-
-    async function triggerWake() {
-      const btn = document.getElementById("btnTrigger");
-      btn.disabled = true;
-      showToast("Đang mở ChatGPT & kích hoạt Voice Mode...");
-      try {
-        const res = await api("/api/trigger", { method: "POST" });
-        showToast(`Đã kích hoạt: ${res.url}`);
-        await refreshStatus();
-      } catch (err) {
-        showToast(`Lỗi trigger: ${err.message}`);
-      } finally {
-        btn.disabled = false;
+        document.getElementById("daemonMeta").textContent = "GPTWake has stopped or is not responding.";
       }
     }
 
@@ -453,25 +435,25 @@
       btn.disabled = true;
       try {
         await api("/api/browser/login", { method: "POST" });
-        showToast("Đã mở cửa sổ ChatGPT (profile riêng). Hãy đăng nhập nếu cần.");
+        showToast("ChatGPT opened. Sign in if prompted.");
         await refreshStatus();
       } catch (err) {
-        showToast(`Lỗi mở trình duyệt: ${err.message}`);
+        showToast(`Could not open the browser: ${err.message}`);
       } finally {
         btn.disabled = false;
       }
     }
 
     async function relinkAccount() {
-      if (!confirm("Xóa phiên đăng nhập ChatGPT hiện tại và mở cửa sổ liên kết tài khoản mới?")) return;
+      if (!confirm("Sign out of ChatGPT and open the sign-in window for another account?")) return;
       const btn = document.getElementById("btnRelink");
       btn.disabled = true;
       try {
         await api("/api/browser/relink", { method: "POST" });
-        showToast("Đã xóa phiên cũ và mở cửa sổ đăng nhập tài khoản mới.");
+        showToast("Signed out. Sign in with the account you want to use.");
         await refreshStatus();
       } catch (err) {
-        showToast(`Lỗi liên kết lại: ${err.message}`);
+        showToast(`Could not switch accounts: ${err.message}`);
       } finally {
         btn.disabled = false;
       }
@@ -481,7 +463,7 @@
       const input = document.getElementById("anchorInput");
       const url = input.value.trim();
       if (!url) {
-        showToast("Vui lòng nhập URL hợp lệ.");
+        showToast("Enter a valid URL.");
         return;
       }
       try {
@@ -490,20 +472,20 @@
           body: JSON.stringify({ url }),
         });
         input.value = "";
-        showToast(`Đã lưu anchor: ${res.anchor}`);
+        showToast(`Anchor saved: ${res.anchor}`);
         await refreshStatus();
       } catch (err) {
-        showToast(`Lỗi: ${err.message}`);
+        showToast(`Error: ${err.message}`);
       }
     }
 
     async function resetAnchor() {
       try {
         await api("/api/anchor/reset", { method: "POST" });
-        showToast("Đã reset anchor về default và xóa phiên chat cũ.");
+        showToast("Anchor reset. GPTWake will start a new chat on the next activation.");
         await refreshStatus();
       } catch (err) {
-        showToast(`Lỗi reset: ${err.message}`);
+        showToast(`Could not reset the anchor: ${err.message}`);
       }
     }
 
@@ -520,10 +502,10 @@
           body: JSON.stringify({ threshold: val }),
         });
         thresholdDirty = false;
-        showToast(`Đã cập nhật ngưỡng wake-word: ${Number(res.threshold).toFixed(2)}`);
+        showToast(`Wake word threshold updated: ${Number(res.threshold).toFixed(2)}`);
         await refreshStatus();
       } catch (err) {
-        showToast(`Lỗi lưu ngưỡng: ${err.message}`);
+        showToast(`Could not save the threshold: ${err.message}`);
       }
     }
 
@@ -534,10 +516,10 @@
           body: JSON.stringify({ threshold: defaultThreshold, use_default: true }),
         });
         thresholdDirty = false;
-        showToast(`Đã đặt lại ngưỡng mặc định: ${Number(res.threshold).toFixed(2)}`);
+        showToast(`Default threshold restored: ${Number(res.threshold).toFixed(2)}`);
         await refreshStatus();
       } catch (err) {
-        showToast(`Lỗi reset ngưỡng: ${err.message}`);
+        showToast(`Could not restore the default threshold: ${err.message}`);
       }
     }
 
@@ -547,22 +529,22 @@
           method: "POST",
           body: JSON.stringify({ enabled }),
         });
-        showToast(res.enabled ? "Đã bật Autostart." : "Đã tắt Autostart.");
+        showToast(res.enabled ? "Autostart enabled." : "Autostart disabled.");
         await refreshStatus();
       } catch (err) {
-        showToast(`Lỗi cập nhật Autostart: ${err.message}`);
+        showToast(`Could not update autostart: ${err.message}`);
         await refreshStatus();
       }
     }
 
     async function stopDaemon() {
-      if (!confirm("Bạn có chắc muốn dừng GPTWake daemon?")) return;
+      if (!confirm("Stop GPTWake and stop listening for the wake word?")) return;
       try {
         await api("/api/stop", { method: "POST" });
-        showToast("Đang dừng daemon...");
+        showToast("Stopping GPTWake...");
         setTimeout(refreshStatus, 800);
       } catch (err) {
-        showToast(`Lỗi dừng daemon: ${err.message}`);
+        showToast(`Could not stop GPTWake: ${err.message}`);
       }
     }
 
