@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from gptwake import browser, config, daemon, trigger
 
@@ -316,49 +317,49 @@ def test_activate_voice_session_clicks_start_button_and_saves_session(tmp_path, 
     visible_btn.click.assert_called_once_with(timeout=3000)
 
 
-def test_activate_voice_session_keeps_tab_when_voice_confirmation_times_out(tmp_path, monkeypatch):
-    """A successful click must keep the background tab if UI confirmation times out."""
+@pytest.mark.parametrize("voice_status", ["active", "inactive", None])
+def test_activate_voice_session_keeps_loaded_tab_available_for_retry(
+    voice_status, tmp_path, monkeypatch
+):
     monkeypatch.setattr(config, "user_data_dir", lambda _app: str(tmp_path))
     monkeypatch.setattr(config, "user_config_dir", lambda _app: str(tmp_path))
-    config.set_last_session_url("https://chatgpt.com/c/old-session")
+    page = MagicMock(url="https://chatgpt.com/")
+    page.is_closed.return_value = False
+    page.locator.return_value.all.return_value = []
+    page.wait_for_function.side_effect = PlaywrightTimeoutError("Voice confirmation timed out")
+    context = MagicMock(pages=[])
+    remote = MagicMock(contexts=[context])
+    playwright = MagicMock()
+    playwright.__enter__.return_value.chromium.connect_over_cdp.return_value = remote
 
-    page = MagicMock()
-    page.url = "https://chatgpt.com/c/old-session"
-    start_button = MagicMock()
-    start_button.is_visible.return_value = True
-    start_button.is_enabled.return_value = True
-
-    def locator_side_effect(selector):
-        loc = MagicMock()
-        loc.all.return_value = [start_button] if selector == browser.VOICE_START_COMBINED else []
-        return loc
-
-    page.locator.side_effect = locator_side_effect
-    page.wait_for_function.side_effect = TimeoutError("voice UI did not confirm in time")
-
-    ctx = MagicMock()
-    ctx.pages = []
-    cdp = MagicMock()
-    pw_browser = MagicMock()
-    pw_browser.contexts = [ctx]
-    pw_browser.new_browser_cdp_session.return_value = cdp
-
-    pw_ctx = MagicMock()
-    pw_ctx.chromium.connect_over_cdp.return_value = pw_browser
-    pw_cm = MagicMock()
-    pw_cm.__enter__.return_value = pw_ctx
-    pw_cm.__exit__.return_value = False
+    def open_page(_browser):
+        context.pages.append(page)
+        return page, "target-1"
 
     with (
         patch("gptwake.browser.ensure_browser_running", return_value=9222),
-        patch("gptwake.browser._open_background_page", return_value=(page, "target-1")),
-        patch("playwright.sync_api.sync_playwright", return_value=pw_cm),
+        patch("gptwake.browser._open_background_page", side_effect=open_page) as open_background,
+        patch("gptwake.browser._page_target_id", return_value="target-1"),
+        patch("gptwake.browser._click_voice_mode_button", return_value=voice_status is not None),
+        patch("gptwake.browser.voice_session_status", return_value=voice_status) as status,
+        patch("gptwake.browser._schedule_session_url_sync"),
+        patch("playwright.sync_api.sync_playwright", return_value=playwright),
     ):
-        result = browser.activate_voice_session(anchor="default", track_tab=True)
+        for _ in range(2):
+            if voice_status == "active":
+                assert browser.activate_voice_session(anchor="default", track_tab=True) == (
+                    page.url,
+                    "target-1",
+                )
+            else:
+                error = "Could not start" if voice_status is None else "Could not confirm"
+                with pytest.raises(RuntimeError, match=error):
+                    browser.activate_voice_session(anchor="default", track_tab=True)
 
-    assert result == ("https://chatgpt.com/c/old-session", "target-1")
-    start_button.click.assert_called_once_with(timeout=3000)
+    assert status.call_count == (0 if voice_status is None else 2)
+    open_background.assert_called_once()
     page.close.assert_not_called()
+    page.bring_to_front.assert_not_called()
 
 
 def test_daemon_web_and_api_endpoints(tmp_path, monkeypatch):

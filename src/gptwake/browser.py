@@ -668,6 +668,7 @@ def activate_voice_session(
     anchor: str | None = None, cdp_port: int | None = None, *, track_tab: bool = False
 ) -> str | tuple[str, str]:
     """Start Voice on the anchor tab or open it in the background."""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
     from playwright.sync_api import sync_playwright
 
     cfg = load_config()
@@ -685,18 +686,16 @@ def activate_voice_session(
                     if is_default_anchor
                     else resolve_anchor_url(effective_anchor)
                 )
-                page = None
-                if anchor_url:
-                    anchor_key = _anchor_url_key(anchor_url)
-                    page = next(
-                        (
-                            candidate
-                            for candidate in _all_pages(browser)
-                            if _anchor_url_key(candidate.url) == anchor_key
-                        ),
-                        None,
-                    )
                 target_url = anchor_url or DEFAULT_ANCHOR_URL
+                anchor_key = _anchor_url_key(target_url)
+                page = next(
+                    (
+                        candidate
+                        for candidate in _all_pages(browser)
+                        if _anchor_url_key(candidate.url) == anchor_key
+                    ),
+                    None,
+                )
                 if page is None:
                     page, target_id = _open_background_page(browser)
                     new_page = page
@@ -718,14 +717,9 @@ def activate_voice_session(
                     # Playwright's default animation-frame polling can stall in a background tab.
                     try:
                         page.wait_for_function(_VOICE_MODE_VISIBLE, polling=150, timeout=10_000)
-                    except Exception:
-                        # The click already started Voice Mode. Background tabs can fail to
-                        # expose the active selector even while the session remains usable.
-                        logger.warning(
-                            "Voice Mode was clicked but its active state was not confirmed; "
-                            "keeping the ChatGPT tab open.",
-                            exc_info=True,
-                        )
+                    except PlaywrightTimeoutError as exc:
+                        if voice_session_status(port, target_id) != "active":
+                            raise RuntimeError("Could not confirm ChatGPT Voice Mode.") from exc
                 _sync_chatgpt_linked_from_context(page.context)
                 current_url = page.url
                 if is_default_anchor and get_default_session_url() is None:
@@ -736,7 +730,11 @@ def activate_voice_session(
                         _schedule_session_url_sync(port, target_id, pending)
                 return (current_url, target_id) if track_tab else current_url
             except Exception:
-                if new_page is not None:
+                if (
+                    new_page is not None
+                    and not new_page.is_closed()
+                    and _is_blank_tab(new_page.url)
+                ):
                     new_page.close()
                 raise
             finally:
