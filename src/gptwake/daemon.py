@@ -355,6 +355,7 @@ def _engine_worker(state: DaemonState) -> None:
     """Pause capture during Voice Mode and start a fresh stream when it ends."""
     try:
         inactive_checks = 0
+        unknown_checks = 0
         while not state.stop_event.is_set():
             with state.session_lock:
                 target, port = state.session_target, state.session_port
@@ -363,11 +364,19 @@ def _engine_worker(state: DaemonState) -> None:
                 status = voice_session_status(port, target)
                 # Allow for a brief disappearance of the controls during a UI update.
                 inactive_checks = inactive_checks + 1 if status == "inactive" else 0
-                if status == "closed" or inactive_checks >= 2:
+                unknown_checks = unknown_checks + 1 if status == "unknown" else 0
+                if status == "closed" or inactive_checks >= 2 or unknown_checks >= 8:
+                    if unknown_checks >= 8:
+                        logger.warning(
+                            "Could not verify the ChatGPT Voice tab for %.1fs; "
+                            "resuming wake detection.",
+                            unknown_checks * 0.25,
+                        )
                     with state.session_lock:
                         state.session_target = None
                         state.session_port = None
                     inactive_checks = 0
+                    unknown_checks = 0
                 else:
                     state.stop_event.wait(0.25)
                 continue

@@ -189,6 +189,49 @@ def test_worker_restarts_capture_when_voice_ends_or_tab_closes(end_status):
     assert not worker.is_alive()
 
 
+def test_worker_recovers_after_chat_tab_status_stays_unknown():
+    import threading
+    import time
+
+    from gptwake import daemon
+
+    state = daemon.DaemonState(port=8765, stop_event=Event())
+    resumed = Event()
+    calls = []
+
+    class FakeEngine:
+        def __init__(self, **kwargs):
+            pass
+
+        def run_loop(self, stop_event, on_wake):
+            calls.append(len(calls))
+            if len(calls) == 1:
+                return on_wake(0.9)
+            resumed.set()
+            stop_event.wait(timeout=3)
+            return False
+
+    with (
+        patch("gptwake.engine.WakeWordEngine", FakeEngine),
+        patch("gptwake.daemon.trigger_wake", return_value=("https://chatgpt.com", "target-1")),
+        patch("gptwake.daemon.voice_session_status", return_value="unknown"),
+    ):
+        worker = threading.Thread(target=daemon._engine_worker, args=(state,))
+        worker.start()
+        deadline = time.monotonic() + 3
+        while state.engine_state != "paused" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        try:
+            assert state.engine_state == "paused"
+            assert resumed.wait(4)
+            assert calls == [0, 1]
+        finally:
+            state.stop_event.set()
+            state.capture_stop.set()
+            worker.join(timeout=3)
+    assert not worker.is_alive()
+
+
 def test_dashboard_starts_without_loading_model_and_toggles_capture(tmp_path, monkeypatch):
     from threading import Thread
 
