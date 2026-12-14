@@ -316,6 +316,51 @@ def test_activate_voice_session_clicks_start_button_and_saves_session(tmp_path, 
     visible_btn.click.assert_called_once_with(timeout=3000)
 
 
+def test_activate_voice_session_keeps_tab_when_voice_confirmation_times_out(tmp_path, monkeypatch):
+    """A successful click must keep the background tab if UI confirmation times out."""
+    monkeypatch.setattr(config, "user_data_dir", lambda _app: str(tmp_path))
+    monkeypatch.setattr(config, "user_config_dir", lambda _app: str(tmp_path))
+    config.set_last_session_url("https://chatgpt.com/c/old-session")
+
+    page = MagicMock()
+    page.url = "https://chatgpt.com/c/old-session"
+    start_button = MagicMock()
+    start_button.is_visible.return_value = True
+    start_button.is_enabled.return_value = True
+
+    def locator_side_effect(selector):
+        loc = MagicMock()
+        loc.all.return_value = [start_button] if selector == browser.VOICE_START_COMBINED else []
+        return loc
+
+    page.locator.side_effect = locator_side_effect
+    page.wait_for_function.side_effect = TimeoutError("voice UI did not confirm in time")
+
+    ctx = MagicMock()
+    ctx.pages = []
+    cdp = MagicMock()
+    pw_browser = MagicMock()
+    pw_browser.contexts = [ctx]
+    pw_browser.new_browser_cdp_session.return_value = cdp
+
+    pw_ctx = MagicMock()
+    pw_ctx.chromium.connect_over_cdp.return_value = pw_browser
+    pw_cm = MagicMock()
+    pw_cm.__enter__.return_value = pw_ctx
+    pw_cm.__exit__.return_value = False
+
+    with (
+        patch("gptwake.browser.ensure_browser_running", return_value=9222),
+        patch("gptwake.browser._open_background_page", return_value=(page, "target-1")),
+        patch("playwright.sync_api.sync_playwright", return_value=pw_cm),
+    ):
+        result = browser.activate_voice_session(anchor="default", track_tab=True)
+
+    assert result == ("https://chatgpt.com/c/old-session", "target-1")
+    start_button.click.assert_called_once_with(timeout=3000)
+    page.close.assert_not_called()
+
+
 def test_daemon_web_and_api_endpoints(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "user_data_dir", lambda _app: str(tmp_path / "data"))
     monkeypatch.setattr(config, "user_config_dir", lambda _app: str(tmp_path / "cfg"))

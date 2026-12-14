@@ -716,7 +716,16 @@ def activate_voice_session(
                     raise RuntimeError("Could not start ChatGPT Voice Mode.")
                 if track_tab:
                     # Playwright's default animation-frame polling can stall in a background tab.
-                    page.wait_for_function(_VOICE_MODE_VISIBLE, polling=150, timeout=10_000)
+                    try:
+                        page.wait_for_function(_VOICE_MODE_VISIBLE, polling=150, timeout=10_000)
+                    except Exception:
+                        # The click already started Voice Mode. Background tabs can fail to
+                        # expose the active selector even while the session remains usable.
+                        logger.warning(
+                            "Voice Mode was clicked but its active state was not confirmed; "
+                            "keeping the ChatGPT tab open.",
+                            exc_info=True,
+                        )
                 _sync_chatgpt_linked_from_context(page.context)
                 current_url = page.url
                 if is_default_anchor and get_default_session_url() is None:
