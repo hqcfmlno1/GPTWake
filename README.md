@@ -2,8 +2,9 @@
 
 GPTWake listens for **Hey GPT** on your machine. Install it with
 `pip install gptwake`, then run `gptwake web` and choose a **Detection model**
-in Settings. Whisper-small with attention pooling is the default and downloads
-its pinned backbone on first use. The package also includes the distilled
+in Settings. Click **Enable wake detection** to start listening, or run
+`gptwake start` from the terminal. Whisper-small with attention pooling is the
+default and downloads its pinned backbone on first use. The package includes the distilled
 BC-ResNet-3 checkpoint for lightweight CPU inference. Each model has its own
 default and saved threshold.
 

@@ -189,6 +189,54 @@ def test_worker_restarts_capture_when_voice_ends_or_tab_closes(end_status):
     assert not worker.is_alive()
 
 
+def test_dashboard_starts_without_loading_model_and_toggles_capture(tmp_path, monkeypatch):
+    from threading import Thread
+
+    from fastapi.testclient import TestClient
+
+    from gptwake import config, daemon
+
+    monkeypatch.setattr(config, "get_config_file", lambda: tmp_path / "config.json")
+    state = daemon.DaemonState(port=8765, stop_event=Event(), engine_enabled=False)
+    client = TestClient(daemon.create_app(state))
+    loaded = Event()
+    listening = Event()
+
+    class FakeEngine:
+        def __init__(self, **kwargs):
+            loaded.set()
+
+        def run_loop(self, stop_event, on_wake):
+            listening.set()
+            stop_event.wait(3)
+            return False
+
+    with patch("gptwake.engine.WakeWordEngine", FakeEngine):
+        worker = Thread(target=daemon._engine_worker, args=(state,))
+        worker.start()
+        try:
+            assert client.get("/").status_code == 200
+            status = client.get("/status").json()
+            assert not status["engine_enabled"]
+            assert status["engine_state"] == "disabled"
+            assert client.post("/api/model", json={"model": "bcresnet3-distilled"}).is_success
+            assert not loaded.wait(0.3)
+            assert state.capture_closed.is_set()
+
+            assert client.post("/api/engine", json={"enabled": True}).is_success
+            assert listening.wait(3)
+            assert client.get("/status").json()["active_model"] == "bcresnet3-distilled"
+
+            assert client.post("/api/engine", json={"enabled": False}).is_success
+            assert state.capture_closed.wait(3)
+            assert client.get("/status").json()["engine_state"] == "disabled"
+        finally:
+            state.stop_event.set()
+            state.capture_stop.set()
+            worker.join(timeout=3)
+    assert not worker.is_alive()
+
+
 def test_background_tab_is_created_without_activation():
     from unittest.mock import MagicMock
 

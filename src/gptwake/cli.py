@@ -82,10 +82,19 @@ def _tail_log(log_file: Path, lines: int = 15) -> str:
 def start() -> None:
     """Start the GPTWake background daemon and begin listening."""
     cfg = load_config()
-    status = _fetch_status(cfg.port)
+    status = _ensure_daemon(cfg.port, listen=True)
+    if not status.get("engine_enabled", True):
+        if _update_settings(cfg.port, "engine", {"enabled": True}) is None:
+            typer.echo("Error: GPTWake daemon stopped before detection could be enabled.", err=True)
+            raise typer.Exit(code=1)
+        typer.echo("Wake detection enabled.")
+
+
+def _ensure_daemon(port: int, *, listen: bool) -> dict:
+    status = _fetch_status(port)
     if status is not None:
-        typer.echo(f"GPTWake is already running (PID {status.get('pid')}, port {cfg.port}).")
-        return
+        typer.echo(f"GPTWake is already running (PID {status.get('pid')}, port {port}).")
+        return status
 
     platform = get_platform()
     stale_pid = _read_pid()
@@ -93,18 +102,20 @@ def start() -> None:
         get_pid_file().unlink(missing_ok=True)
 
     log_file = get_log_file()
-    cmd = [sys.executable, "-m", "gptwake.daemon", "--port", str(cfg.port)]
+    cmd = [sys.executable, "-m", "gptwake.daemon", "--port", str(port)]
+    if not listen:
+        cmd.append("--no-engine")
     pid = platform.spawn_daemon(cmd, log_file)
 
     deadline = time.monotonic() + 10.0
     while time.monotonic() < deadline:
-        status = _fetch_status(cfg.port, timeout=0.5)
+        status = _fetch_status(port, timeout=0.5)
         if status is not None:
             typer.echo(
-                f"GPTWake daemon started (PID {status.get('pid', pid)}, port {cfg.port}).\n"
+                f"GPTWake daemon started (PID {status.get('pid', pid)}, port {port}).\n"
                 f"Logs: {log_file}"
             )
-            return
+            return status
         if not platform.is_process_alive(pid):
             typer.echo(
                 f"Error: GPTWake daemon exited unexpectedly.\nSee log: {log_file}",
@@ -117,7 +128,7 @@ def start() -> None:
         time.sleep(0.2)
 
     typer.echo(
-        f"Error: Timed out waiting for GPTWake daemon on port {cfg.port}.\nSee log: {log_file}",
+        f"Error: Timed out waiting for GPTWake daemon on port {port}.\nSee log: {log_file}",
         err=True,
     )
     raise typer.Exit(code=1)
@@ -341,10 +352,9 @@ def threshold_reset() -> None:
 
 @app.command()
 def web() -> None:
-    """Ensure the daemon is running and open the GPTWake Web UI."""
+    """Open the Web UI without enabling wake detection automatically."""
     cfg = load_config()
-    if _fetch_status(cfg.port) is None:
-        start()
+    _ensure_daemon(cfg.port, listen=False)
     url = f"{_base_url(cfg.port)}/"
     webbrowser.open(url, new=2)
     typer.echo(f"Opened Web UI: {url}")

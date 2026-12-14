@@ -59,9 +59,13 @@ class DaemonState:
     session_port: int | None = None
     active_model: str | None = None
     model_request: threading.Event = field(default_factory=threading.Event)
+    engine_enabled: bool = True
 
     def __post_init__(self) -> None:
         self.capture_closed.set()
+        if not self.engine_enabled:
+            self.capture_stop.set()
+            self.engine_state = "disabled"
 
 
 def configure_logging() -> None:
@@ -108,6 +112,10 @@ class ModelPayload(BaseModel):
     model: str
 
 
+class EnginePayload(BaseModel):
+    enabled: bool
+
+
 def _safe_autostart_enabled() -> bool:
     try:
         return get_platform().is_autostart_enabled()
@@ -136,6 +144,7 @@ def create_app(state: DaemonState) -> FastAPI:
             "anchor": cfg.anchor,
             "resolved_anchor": resolve_anchor_url(cfg.anchor),
             "engine_state": state.engine_state,
+            "engine_enabled": state.engine_enabled,
             "engine_error": state.engine_error,
             "last_wake_at": state.last_wake_at,
             "model": cfg.model,
@@ -152,6 +161,7 @@ def create_app(state: DaemonState) -> FastAPI:
             "port": state.port,
             "cdp_port": cfg.cdp_port,
             "engine_state": state.engine_state,
+            "engine_enabled": state.engine_enabled,
             "engine_error": state.engine_error,
             "last_wake_at": state.last_wake_at,
             "model": cfg.model,
@@ -205,6 +215,20 @@ def create_app(state: DaemonState) -> FastAPI:
         else:
             platform.disable_autostart()
         return {"enabled": _safe_autostart_enabled()}
+
+    @app.post("/api/engine")
+    def post_api_engine(payload: EnginePayload) -> dict:
+        with state.session_lock:
+            if payload.enabled != state.engine_enabled:
+                state.engine_enabled = payload.enabled
+                state.engine_error = None
+                state.model_request.set()
+                if not payload.enabled:
+                    state.capture_stop.set()
+                    state.engine_state = "disabled"
+                else:
+                    state.engine_state = "paused" if state.session_target else "loading"
+            return {"enabled": state.engine_enabled, "engine_state": state.engine_state}
 
     @app.post("/api/model")
     def post_api_model(payload: ModelPayload) -> dict:
@@ -295,37 +319,41 @@ def _start_session(state: DaemonState, *, detected_by: str | None = None) -> str
     """Stop capture, then launch one tracked ChatGPT session."""
     with state.session_lock:
         if detected_by is not None and (
-            state.capture_stop.is_set() or load_config().model != detected_by
+            not state.engine_enabled
+            or state.capture_stop.is_set()
+            or load_config().model != detected_by
         ):
             return None
         if state.session_target is not None:
             raise RuntimeError("A ChatGPT session is already open.")
         state.capture_stop.set()
         if not state.capture_closed.wait(timeout=5):
-            state.capture_stop.clear()
+            if state.engine_enabled:
+                state.capture_stop.clear()
             raise TimeoutError("Microphone did not stop before starting ChatGPT.")
         if state.stop_event.is_set():
             raise RuntimeError("The daemon is stopping.")
-        state.engine_state = "opening"
+        if state.engine_enabled:
+            state.engine_state = "opening"
         try:
             port = load_config().cdp_port
             url, target_id = trigger_wake(track_tab=True)
             state.session_target = target_id
             state.session_port = port
             state.last_wake_at = datetime.now(timezone.utc).isoformat()
-            state.engine_state = "paused"
+            if state.engine_enabled:
+                state.engine_state = "paused"
             return url
         except Exception:
-            state.capture_stop.clear()
-            state.engine_state = "listening"
+            if state.engine_enabled:
+                state.capture_stop.clear()
+                state.engine_state = "listening"
             raise
 
 
 def _engine_worker(state: DaemonState) -> None:
     """Pause capture during Voice Mode and start a fresh stream when it ends."""
     try:
-        from gptwake.engine import WakeWordEngine
-
         inactive_checks = 0
         while not state.stop_event.is_set():
             with state.session_lock:
@@ -348,22 +376,33 @@ def _engine_worker(state: DaemonState) -> None:
                 # A manual trigger may have opened a session since the status snapshot.
                 if state.session_target is not None:
                     continue
-                cfg = load_config()
-                engine = state.engine
-                needs_model = engine is None or state.active_model != cfg.model
-                if needs_model:
-                    state.model_request.clear()
-                    state.engine_state = "loading"
+                enabled = state.engine_enabled
+                if not enabled:
+                    state.engine = engine = None
+                    state.active_model = None
                 else:
-                    engine.threshold = cfg.threshold
-                    state.capture_stop.clear()
-                    if state.stop_event.is_set():
-                        break
-                    state.capture_closed.clear()
-                    state.engine_state = "listening"
+                    cfg = load_config()
+                    engine = state.engine
+                    needs_model = engine is None or state.active_model != cfg.model
+                    if needs_model:
+                        state.model_request.clear()
+                        state.engine_state = "loading"
+                    else:
+                        engine.threshold = cfg.threshold
+                        state.capture_stop.clear()
+                        if state.stop_event.is_set():
+                            break
+                        state.capture_closed.clear()
+                        state.engine_state = "listening"
+
+            if not enabled:
+                state.stop_event.wait(0.25)
+                continue
 
             if needs_model:
                 try:
+                    from gptwake.engine import WakeWordEngine
+
                     replacement = WakeWordEngine(
                         model=cfg.model,
                         model_path=cfg.model_path if cfg.model == DEFAULT_MODEL else None,
@@ -376,7 +415,7 @@ def _engine_worker(state: DaemonState) -> None:
                     logger.exception("Could not load detection model %s", cfg.model)
                     with state.session_lock:
                         selected = load_config()
-                        if selected.model == cfg.model:
+                        if state.engine_enabled and selected.model == cfg.model:
                             state.engine_error = f"{MODELS[cfg.model].label}: {exc}"
                             if state.active_model is not None:
                                 selected.select_model(state.active_model)
@@ -386,11 +425,19 @@ def _engine_worker(state: DaemonState) -> None:
                     if state.engine is None:
                         # Allow the user to select another model if startup failed.
                         while not state.stop_event.wait(0.25):
-                            if state.model_request.is_set() or load_config().model != cfg.model:
+                            if (
+                                not state.engine_enabled
+                                or state.model_request.is_set()
+                                or load_config().model != cfg.model
+                            ):
                                 break
                     continue
                 with state.session_lock:
-                    if load_config().model == cfg.model and not state.stop_event.is_set():
+                    if (
+                        state.engine_enabled
+                        and load_config().model == cfg.model
+                        and not state.stop_event.is_set()
+                    ):
                         state.engine = replacement
                         state.active_model = cfg.model
                         state.engine_error = None
@@ -419,7 +466,7 @@ def _engine_worker(state: DaemonState) -> None:
         state.active_model = None
 
 
-def run_daemon(port: int | None = None) -> None:
+def run_daemon(port: int | None = None, *, engine_enabled: bool = True) -> None:
     """Start the local HTTP API and background wake-word engine."""
     configure_logging()
     cfg = load_config()
@@ -430,7 +477,7 @@ def run_daemon(port: int | None = None) -> None:
     logger.info("Starting GPTWake daemon (pid=%d, port=%d)", os.getpid(), listen_port)
 
     stop_event = threading.Event()
-    state = DaemonState(port=listen_port, stop_event=stop_event)
+    state = DaemonState(port=listen_port, stop_event=stop_event, engine_enabled=engine_enabled)
     app = create_app(state)
 
     uv_config = uvicorn.Config(
@@ -465,8 +512,11 @@ def run_daemon(port: int | None = None) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run GPTWake background daemon.")
     parser.add_argument("--port", type=int, default=None, help="Local HTTP API port.")
+    parser.add_argument(
+        "--no-engine", action="store_true", help="Start the API without listening for wake words."
+    )
     args = parser.parse_args()
-    run_daemon(port=args.port)
+    run_daemon(port=args.port, engine_enabled=not args.no_engine)
 
 
 if __name__ == "__main__":
