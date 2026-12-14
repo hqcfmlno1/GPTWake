@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "tag": "model/bcresnet3-distilled/1.0.0",
+  "model_id": "bcresnet3-distilled",
+  "architecture": "bcresnet",
+  "sample_rate": 16000,
+  "window_samples": 40000,
+  "base_channels": 24,
+  "teacher_tag": "model/whisper-small/1.0.1",
+  "threshold_probability": 0.9193388180702726,
+  "checkpoint_sha256": "66d772fed33eceee51d15a51ccc0aab583a8f456624287f256005103d993cf19",
+  "threshold_selection": "youden_on_validation"
+}

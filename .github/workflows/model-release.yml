@@ -1,4 +1,4 @@
-name: Promote Whisper model
+name: Promote wake-word model
 
 on:
   release:
@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: promote-whisper-model
+  group: promote-wake-model
   cancel-in-progress: false
 
 jobs:
@@ -23,7 +23,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' &&
        github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
       (github.event_name == 'release' && !github.event.release.prerelease &&
-       startsWith(github.event.release.tag_name, 'model/whisper-small/'))
+       startsWith(github.event.release.tag_name, 'model/'))
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -7,27 +7,40 @@ and calibrate its default threshold on validation. Report holdout metrics at
 that fixed probability threshold.
 
 Create a GitHub Release from the current default branch with a tag of the
-form `model/whisper-small/1.2.3`. Attach:
+form `model/<model-id>/<version>`. Use `whisper-small` or `bcresnet3-distilled`
+for the currently bundled models. Attach these files.
 
-- `best.pt`: the Whisper-small attention-pooling head using the deployed
-  checkpoint format.
-- `model.json`: the same fields as the
-  [bundled model metadata](../src/gptwake/assets/model.json). Set the release
-  tag, backbone revision, probability threshold, and SHA-256 of `best.pt`.
-- `metrics.json`: validation calibration and fixed-threshold holdout results.
+- `best.pt` contains the runtime checkpoint for that model.
+- `model.json` uses the fields in the model's bundled metadata. Set the tag,
+  probability threshold, and SHA-256 of `best.pt`. Include the matching
+  architecture fields, such as the backbone revision for Whisper or the base
+  channel count for BC-ResNet.
+- `metrics.json` records validation calibration and fixed-threshold holdout results.
 
-Publish after uploading all assets. Drafts and prereleases are excluded.
-Model versions are independent of package versions and increase monotonically.
+Publish after uploading the assets. Each model ID has its own version sequence,
+independent of the package version.
+
+## Add a selectable model
+
+1. Register the model ID, display name, architecture, and asset filenames in
+   `MODELS` in `src/gptwake/model_release.py`.
+2. Add the initial checkpoint and metadata under `src/gptwake/assets/`. For a
+   new architecture, register its metadata validator and a loader that
+   returns a feature extractor and a logit predictor. The engine passes the
+   extractor a mono, 16 kHz, 40,000-sample window.
+3. Open a PR with the assets and loader. The dashboard, CLI, and installed
+   package smoke test discover the model through the catalog. After the PR
+   merges, publish future checkpoints using that model ID in the release tag.
 
 ## Automated promotion
 
 `model-release.yml` downloads the two runtime assets, verifies the metadata
-and checksum, opens a PR with the bundled model and patch version, then runs
-CI on the exact PR commit. It squash-merges after CI passes and checks that
+and checksum, opens a PR updating that model's assets and the package patch
+version, then runs CI on the exact PR commit. It squash-merges after CI passes and checks that
 the final tree matches the tested tree before dispatching `release.yml` on the
 default branch. If the base branch advances or a run fails, rerun the promotion
 with the same tag from the default branch. The same model tag does not bump
-the version twice. Publish model releases one at a time.
+the version twice. The promotion workflow serializes model releases because they share the package version.
 
 `release.yml` verifies the merged commit, builds the distributions through
 reusable CI, and uploads them directly to PyPI. An app Git tag and a separate

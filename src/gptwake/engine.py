@@ -24,18 +24,19 @@ from transformers.models.whisper.modeling_whisper import WhisperEncoder
 from gptwake.config import (
     DEFAULT_COOLDOWN_SECONDS,
     DEFAULT_CPU_THREADS,
-    DEFAULT_THRESHOLD,
     get_cache_dir,
 )
 from gptwake.model_release import (
-    CHECKPOINT_NAME,
+    DEFAULT_MODEL,
     MAX_SOURCE_POSITIONS,
     MODEL_ID,
+    MODELS,
     SAMPLE_RATE,
     WINDOW_SAMPLES,
     load_bundle,
     verify_checkpoint,
 )
+from gptwake.models.bcresnet import BCResNet
 
 logger = logging.getLogger(__name__)
 
@@ -56,24 +57,88 @@ class AttentionHead(nn.Module):
         return self.classifier(pooled)
 
 
-def _load_checkpoint(model_path: str | None, device: torch.device) -> dict:
+def _load_checkpoint(model: str, model_path: str | None, metadata: dict) -> dict:
     """Load the head checkpoint from a custom path or verified packaged assets."""
     if model_path:
         custom = Path(model_path).expanduser()
         if not custom.is_file():
             raise FileNotFoundError(f"Configured model_path not found: {custom}")
         logger.info("Loading checkpoint from custom path: %s", custom)
-        return torch.load(custom, map_location=device, weights_only=True)
+        return torch.load(custom, map_location="cpu", weights_only=True)
 
-    metadata = load_bundle()
-    asset = resources.files("gptwake.assets").joinpath(CHECKPOINT_NAME)
+    asset = resources.files("gptwake.assets").joinpath(MODELS[model].checkpoint)
     checkpoint_bytes = asset.read_bytes()
     verify_checkpoint(checkpoint_bytes, metadata)
-    checkpoint = torch.load(io.BytesIO(checkpoint_bytes), map_location=device, weights_only=True)
-    if checkpoint.get("revision") != metadata["revision"]:
-        raise ValueError("The bundled checkpoint revision does not match model.json.")
+    checkpoint = torch.load(io.BytesIO(checkpoint_bytes), map_location="cpu", weights_only=True)
     logger.info("Loaded packaged checkpoint from %s", metadata["tag"])
     return checkpoint
+
+
+def _whisper_attention(checkpoint: dict, metadata: dict, custom: bool):
+    if not custom and checkpoint.get("revision") != metadata["revision"]:
+        raise ValueError("The bundled checkpoint revision does not match model.json.")
+    expected = (MODEL_ID, "attention", MAX_SOURCE_POSITIONS)
+    actual = (
+        checkpoint.get("model_id"),
+        checkpoint.get("pooling"),
+        checkpoint.get("max_source_positions"),
+    )
+    if actual != expected:
+        raise ValueError(f"Unexpected checkpoint architecture {actual}; expected {expected}.")
+
+    model_id = checkpoint["model_id"]
+    revision = checkpoint["revision"]
+    cache_dir = str(get_cache_dir())
+
+    logger.info("Loading Whisper backbone %s (cache: %s)", model_id, cache_dir)
+    extractor = WhisperFeatureExtractor.from_pretrained(
+        model_id, revision=revision, cache_dir=cache_dir
+    )
+    config = WhisperConfig.from_pretrained(model_id, revision=revision, cache_dir=cache_dir)
+    config.max_source_positions = checkpoint["max_source_positions"]
+    encoder = WhisperEncoder(config)
+
+    weights_path = hf_hub_download(
+        model_id, "model.safetensors", revision=revision, cache_dir=cache_dir
+    )
+    prefix = "model.encoder."
+    with safe_open(weights_path, framework="pt", device="cpu") as weights:
+        encoder_state = {
+            key.removeprefix(prefix): weights.get_tensor(key)
+            for key in weights.keys()
+            if key.startswith(prefix)
+        }
+        encoder_state["embed_positions.weight"] = encoder_state["embed_positions.weight"][
+            : config.max_source_positions
+        ]
+        encoder.load_state_dict(encoder_state, strict=True)
+    del encoder_state
+    encoder.eval().requires_grad_(False)
+
+    head = AttentionHead(config.d_model)
+    head.load_state_dict(checkpoint["head"], strict=True)
+    head.eval().requires_grad_(False)
+
+    def predict(mel):
+        return head(encoder(mel).last_hidden_state)
+
+    return extractor, predict
+
+
+def _bcresnet(checkpoint: dict, metadata: dict, custom: bool):
+    if checkpoint.get("base_c") != metadata["base_channels"]:
+        raise ValueError("The BC-ResNet checkpoint width does not match model metadata.")
+    model = BCResNet(metadata["base_channels"])
+    model.load_state_dict(checkpoint["state"], strict=True)
+    model.eval().requires_grad_(False)
+    # Same log-Mel configuration used during distillation, available offline.
+    extractor = WhisperFeatureExtractor(
+        feature_size=80, sampling_rate=SAMPLE_RATE, hop_length=160, n_fft=400
+    )
+    return extractor, model
+
+
+LOADERS = {"whisper_attention": _whisper_attention, "bcresnet": _bcresnet}
 
 
 def microphone_rate(device: int | str | None) -> int:
@@ -88,17 +153,20 @@ def microphone_rate(device: int | str | None) -> int:
 
 
 class WakeWordEngine:
-    """Load a Whisper-small attention head and score rolling microphone windows."""
+    """Load a detector and score rolling microphone windows."""
 
     def __init__(
         self,
         *,
+        model: str = DEFAULT_MODEL,
         model_path: str | None = None,
-        threshold: float = DEFAULT_THRESHOLD,
+        threshold: float | None = None,
         cooldown_seconds: float = DEFAULT_COOLDOWN_SECONDS,
         cpu_threads: int = DEFAULT_CPU_THREADS,
         input_device: int | str | None = None,
     ) -> None:
+        metadata = load_bundle(model=model)
+        threshold = metadata["threshold_probability"] if threshold is None else threshold
         if not 0.0 <= threshold <= 1.0:
             raise ValueError("threshold must be between 0.0 and 1.0.")
         if cooldown_seconds < 0.0:
@@ -107,51 +175,14 @@ class WakeWordEngine:
         self.threshold = threshold
         self.cooldown_seconds = cooldown_seconds
         self.input_device = input_device
-        self.device = torch.device("cpu")
         torch.set_num_threads(cpu_threads)
 
-        checkpoint = _load_checkpoint(model_path, self.device)
-        expected = (MODEL_ID, "attention", MAX_SOURCE_POSITIONS)
-        actual = (
-            checkpoint.get("model_id"),
-            checkpoint.get("pooling"),
-            checkpoint.get("max_source_positions"),
+        if model_path and model != DEFAULT_MODEL:
+            raise ValueError("The legacy model_path setting expects a Whisper checkpoint.")
+        checkpoint = _load_checkpoint(model, model_path, metadata)
+        self.extractor, self.predict = LOADERS[MODELS[model].architecture](
+            checkpoint, metadata, bool(model_path)
         )
-        if actual != expected:
-            raise ValueError(f"Unexpected checkpoint architecture {actual}; expected {expected}.")
-
-        model_id = checkpoint["model_id"]
-        revision = checkpoint["revision"]
-        cache_dir = str(get_cache_dir())
-
-        logger.info("Loading Whisper backbone %s (cache: %s)", model_id, cache_dir)
-        self.extractor = WhisperFeatureExtractor.from_pretrained(
-            model_id, revision=revision, cache_dir=cache_dir
-        )
-        config = WhisperConfig.from_pretrained(model_id, revision=revision, cache_dir=cache_dir)
-        config.max_source_positions = checkpoint["max_source_positions"]
-        self.encoder = WhisperEncoder(config)
-
-        weights_path = hf_hub_download(
-            model_id, "model.safetensors", revision=revision, cache_dir=cache_dir
-        )
-        prefix = "model.encoder."
-        with safe_open(weights_path, framework="pt", device="cpu") as weights:
-            encoder_state = {
-                key.removeprefix(prefix): weights.get_tensor(key)
-                for key in weights.keys()
-                if key.startswith(prefix)
-            }
-            encoder_state["embed_positions.weight"] = encoder_state["embed_positions.weight"][
-                : config.max_source_positions
-            ]
-            self.encoder.load_state_dict(encoder_state, strict=True)
-        del encoder_state
-        self.encoder.to(self.device).eval().requires_grad_(False)
-
-        self.head = AttentionHead(config.d_model)
-        self.head.load_state_dict(checkpoint["head"], strict=True)
-        self.head.to(self.device).eval().requires_grad_(False)
 
         # Warm up CPU inference path before opening microphone.
         self.score_window(np.zeros(WINDOW_SAMPLES, dtype=np.float32))
@@ -172,7 +203,7 @@ class WakeWordEngine:
             truncation=False,
             return_tensors="pt",
         ).input_features
-        logit = self.head(self.encoder(mel).last_hidden_state)
+        logit = self.predict(mel)
         return logit.double().sigmoid().item()
 
     def run_loop(

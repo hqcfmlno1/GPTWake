@@ -47,3 +47,47 @@ class ModelReleaseTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_promotion_updates_only_the_tagged_model(tmp_path, monkeypatch):
+    import hashlib
+    import shutil
+    import subprocess
+    import sys
+
+    from gptwake import model_release
+
+    root = Path(__file__).resolve().parents[1]
+    assets = tmp_path / "src/gptwake/assets"
+    shutil.copytree(root / "src/gptwake/assets", assets)
+    version = tmp_path / "pyproject.toml"
+    version.write_text('[project]\nname = "gptwake"\nversion = "0.3.0"\n')
+    before = {p.name: p.read_bytes() for p in assets.iterdir() if p.is_file()}
+    release = tmp_path / "release"
+    release.mkdir()
+    model = "bcresnet3-distilled"
+    tag = f"model/{model}/1.0.1"
+    spec = model_release.MODELS[model]
+    best = before[spec.checkpoint] + b"new-model-version"
+    (release / "best.pt").write_bytes(best)
+    metadata = model_release.load_bundle(model=model)
+    metadata.update(tag=tag, checkpoint_sha256=hashlib.sha256(best).hexdigest())
+    (release / "model.json").write_text(json.dumps(metadata))
+    monkeypatch.setenv("PYTHONPATH", str(root / "src"))
+    cmd = [sys.executable, str(root / "scripts/prepare_model_release.py"), str(release), tag]
+
+    assert subprocess.check_output(cmd, cwd=tmp_path, text=True).strip() == "true"
+    assert (assets / spec.checkpoint).read_bytes() == best
+    assert model_release.load_bundle(assets, model=model) == metadata
+    assert 'version = "0.3.1"' in version.read_text()
+    for name in before.keys() - {spec.checkpoint, spec.metadata}:
+        assert (assets / name).read_bytes() == before[name]
+    assert subprocess.check_output(cmd, cwd=tmp_path, text=True).strip() == "false"
+    assert 'version = "0.3.1"' in version.read_text()
+    for bad_tag in ("model/whisper-small/1.0.1", "model/unknown/1.0.1"):
+        result = subprocess.run(
+            [*cmd[:-1], bad_tag], cwd=tmp_path, text=True, capture_output=True, check=False
+        )
+        assert result.returncode != 0
+    assert model_release.load_bundle(assets, model=model) == metadata
+    assert 'version = "0.3.1"' in version.read_text()
