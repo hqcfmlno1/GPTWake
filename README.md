@@ -1,9 +1,15 @@
 # GPTWake
 
-GPTWake listens for **Hey GPT** on your machine using Whisper-small with
-an attention-pooling head. Install the package with `pip install gptwake` and
-use `gptwake --help` to see the available commands. GPTWake bundles the head
-and downloads the pinned Whisper backbone on first use.
+GPTWake listens for **Hey GPT** on your machine. Install it with
+`pip install gptwake`, then run `gptwake web` and choose a **Detection model**
+in Settings. Whisper-small with attention pooling is the default and downloads
+its pinned backbone on first use. The package also includes the distilled
+BC-ResNet-3 checkpoint for lightweight CPU inference. Each model has its own
+default and saved threshold.
+
+Use `gptwake model list` to list model IDs and
+`gptwake model set bcresnet3-distilled` to select the distilled model. If a
+ChatGPT Voice session is open, the selected model loads when the session ends.
 
 See [Model and package releases](docs/releases.md) for CI/CD and
 [GPTWake datasets](data/README.md) for data and training provenance.

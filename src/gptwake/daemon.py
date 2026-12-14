@@ -25,7 +25,6 @@ from gptwake.browser import (
     voice_session_status,
 )
 from gptwake.config import (
-    DEFAULT_THRESHOLD,
     get_default_session_url,
     get_log_file,
     get_pid_file,
@@ -35,6 +34,7 @@ from gptwake.config import (
     set_default_session_url,
     validate_anchor_url,
 )
+from gptwake.model_release import DEFAULT_MODEL, MODELS
 from gptwake.platform import get_platform
 from gptwake.trigger import trigger_wake
 
@@ -57,6 +57,8 @@ class DaemonState:
     session_lock: threading.Lock = field(default_factory=threading.Lock)
     session_target: str | None = None
     session_port: int | None = None
+    active_model: str | None = None
+    model_request: threading.Event = field(default_factory=threading.Event)
 
     def __post_init__(self) -> None:
         self.capture_closed.set()
@@ -99,6 +101,11 @@ class AutostartPayload(BaseModel):
 class ThresholdPayload(BaseModel):
     threshold: float
     use_default: bool = False
+    model: str | None = None
+
+
+class ModelPayload(BaseModel):
+    model: str
 
 
 def _safe_autostart_enabled() -> bool:
@@ -131,6 +138,8 @@ def create_app(state: DaemonState) -> FastAPI:
             "engine_state": state.engine_state,
             "engine_error": state.engine_error,
             "last_wake_at": state.last_wake_at,
+            "model": cfg.model,
+            "active_model": state.active_model,
         }
 
     @app.get("/api/status")
@@ -145,12 +154,15 @@ def create_app(state: DaemonState) -> FastAPI:
             "engine_state": state.engine_state,
             "engine_error": state.engine_error,
             "last_wake_at": state.last_wake_at,
+            "model": cfg.model,
+            "active_model": state.active_model,
             "anchor": cfg.anchor,
             "resolved_anchor": resolve_anchor_url(cfg.anchor),
             "default_session_url": default_session,
             "last_session_url": default_session,
             "threshold": cfg.threshold,
-            "default_threshold": DEFAULT_THRESHOLD,
+            "default_threshold": cfg.default_threshold,
+            "models": [{"id": key, "label": bundle.label} for key, bundle in MODELS.items()],
             "chatgpt_linked": refresh_chatgpt_linked_status(cfg.cdp_port),
             "autostart": _safe_autostart_enabled(),
             "browser_connected": is_cdp_running(cfg.cdp_port),
@@ -162,9 +174,10 @@ def create_app(state: DaemonState) -> FastAPI:
             validated = validate_anchor_url(payload.url)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        cfg = load_config()
-        cfg.anchor = validated
-        save_config(cfg)
+        with state.session_lock:
+            cfg = load_config()
+            cfg.anchor = validated
+            save_config(cfg)
         return {
             "anchor": cfg.anchor,
             "resolved_anchor": resolve_anchor_url(cfg.anchor),
@@ -172,9 +185,10 @@ def create_app(state: DaemonState) -> FastAPI:
 
     @app.post("/api/anchor/reset")
     def post_api_anchor_reset() -> dict:
-        cfg = load_config()
-        cfg.anchor = "default"
-        save_config(cfg)
+        with state.session_lock:
+            cfg = load_config()
+            cfg.anchor = "default"
+            save_config(cfg)
         set_default_session_url(None)
         return {
             "anchor": "default",
@@ -192,24 +206,47 @@ def create_app(state: DaemonState) -> FastAPI:
             platform.disable_autostart()
         return {"enabled": _safe_autostart_enabled()}
 
+    @app.post("/api/model")
+    def post_api_model(payload: ModelPayload) -> dict:
+        with state.session_lock:
+            cfg = load_config()
+            try:
+                cfg.select_model(payload.model)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            save_config(cfg)
+            state.engine_error = None
+            if cfg.model != state.active_model:
+                state.capture_stop.set()
+            state.model_request.set()
+            return {
+                "model": cfg.model,
+                "active_model": state.active_model,
+                "deferred": state.session_target is not None and cfg.model != state.active_model,
+            }
+
     @app.post("/api/threshold")
     def post_api_threshold(payload: ThresholdPayload) -> dict:
-        value = DEFAULT_THRESHOLD if payload.use_default else float(payload.threshold)
-        if not payload.use_default and not 0.10 <= value <= 0.99:
-            raise HTTPException(
-                status_code=400,
-                detail="Threshold must be between 0.10 and 0.99.",
-            )
-        cfg = load_config()
-        cfg.threshold = value
-        cfg.threshold_override = not payload.use_default
-        save_config(cfg)
-        applied_live = False
-        if state.engine is not None:
-            state.engine.threshold = value
-            applied_live = True
+        with state.session_lock:
+            cfg = load_config()
+            if payload.model is not None and payload.model != cfg.model:
+                raise HTTPException(
+                    status_code=409, detail="The selected model changed. Try again."
+                )
+            value = cfg.default_threshold if payload.use_default else payload.threshold
+            if not payload.use_default and not 0.10 <= value <= 0.99:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Threshold must be between 0.10 and 0.99.",
+                )
+            cfg.threshold = value
+            cfg.threshold_override = not payload.use_default
+            save_config(cfg)
+            applied_live = state.engine is not None and state.active_model == cfg.model
+            if applied_live:
+                state.engine.threshold = value
         logger.info("Updated wake threshold to %.4f (applied_live=%s)", value, applied_live)
-        return {"threshold": cfg.threshold, "applied_live": applied_live}
+        return {"threshold": value, "applied_live": applied_live}
 
     @app.post("/api/browser/login")
     def post_api_browser_login() -> dict:
@@ -254,12 +291,16 @@ def create_app(state: DaemonState) -> FastAPI:
     return app
 
 
-def _start_session(state: DaemonState) -> str:
+def _start_session(state: DaemonState, *, detected_by: str | None = None) -> str | None:
     """Stop capture, then launch one tracked ChatGPT session."""
-    state.capture_stop.set()
     with state.session_lock:
+        if detected_by is not None and (
+            state.capture_stop.is_set() or load_config().model != detected_by
+        ):
+            return None
         if state.session_target is not None:
             raise RuntimeError("A ChatGPT session is already open.")
+        state.capture_stop.set()
         if not state.capture_closed.wait(timeout=5):
             state.capture_stop.clear()
             raise TimeoutError("Microphone did not stop before starting ChatGPT.")
@@ -285,49 +326,86 @@ def _engine_worker(state: DaemonState) -> None:
     try:
         from gptwake.engine import WakeWordEngine
 
-        cfg = load_config()
-        engine = WakeWordEngine(
-            model_path=cfg.model_path,
-            threshold=cfg.threshold,
-            cooldown_seconds=cfg.cooldown_seconds,
-            cpu_threads=cfg.cpu_threads,
-            input_device=cfg.input_device,
-        )
-        state.engine = engine
         inactive_checks = 0
         while not state.stop_event.is_set():
-            if state.capture_stop.is_set():
-                with state.session_lock:
-                    target, port = state.session_target, state.session_port
-                if target is None or port is None:
-                    state.stop_event.wait(0.1)
-                    continue
+            with state.session_lock:
+                target, port = state.session_target, state.session_port
+
+            if target is not None and port is not None:
                 status = voice_session_status(port, target)
                 # Allow for a brief disappearance of the controls during a UI update.
                 inactive_checks = inactive_checks + 1 if status == "inactive" else 0
                 if status == "closed" or inactive_checks >= 2:
                     with state.session_lock:
-                        if state.session_target == target:
-                            state.session_target = None
-                            state.session_port = None
-                            state.capture_stop.clear()
+                        state.session_target = None
+                        state.session_port = None
                     inactive_checks = 0
-                    continue
-                state.stop_event.wait(0.25)
+                else:
+                    state.stop_event.wait(0.25)
                 continue
 
             with state.session_lock:
-                if state.capture_stop.is_set() or state.stop_event.is_set():
+                # A manual trigger may have opened a session since the status snapshot.
+                if state.session_target is not None:
                     continue
-                state.capture_closed.clear()
-                state.engine_state = "listening"
+                cfg = load_config()
+                engine = state.engine
+                needs_model = engine is None or state.active_model != cfg.model
+                if needs_model:
+                    state.model_request.clear()
+                    state.engine_state = "loading"
+                else:
+                    engine.threshold = cfg.threshold
+                    state.capture_stop.clear()
+                    if state.stop_event.is_set():
+                        break
+                    state.capture_closed.clear()
+                    state.engine_state = "listening"
+
+            if needs_model:
+                try:
+                    replacement = WakeWordEngine(
+                        model=cfg.model,
+                        model_path=cfg.model_path if cfg.model == DEFAULT_MODEL else None,
+                        threshold=cfg.threshold,
+                        cooldown_seconds=cfg.cooldown_seconds,
+                        cpu_threads=cfg.cpu_threads,
+                        input_device=cfg.input_device,
+                    )
+                except Exception as exc:
+                    logger.exception("Could not load detection model %s", cfg.model)
+                    with state.session_lock:
+                        selected = load_config()
+                        if selected.model == cfg.model:
+                            state.engine_error = f"{MODELS[cfg.model].label}: {exc}"
+                            if state.active_model is not None:
+                                selected.select_model(state.active_model)
+                                save_config(selected)
+                            else:
+                                state.engine_state = "error"
+                    if state.engine is None:
+                        # Allow the user to select another model if startup failed.
+                        while not state.stop_event.wait(0.25):
+                            if state.model_request.is_set() or load_config().model != cfg.model:
+                                break
+                    continue
+                with state.session_lock:
+                    if load_config().model == cfg.model and not state.stop_event.is_set():
+                        state.engine = replacement
+                        state.active_model = cfg.model
+                        state.engine_error = None
+                        if state.session_target is not None:
+                            state.engine_state = "paused"
+                del replacement
+                continue
+
             try:
                 detected = engine.run_loop(state.capture_stop, lambda _score: True)
             finally:
                 state.capture_closed.set()
             if detected and not state.stop_event.is_set():
                 try:
-                    _start_session(state)
+                    _start_session(state, detected_by=cfg.model)
                 except Exception:
                     logger.exception("Failed to start ChatGPT session")
         state.engine_state = "stopped"
@@ -338,6 +416,7 @@ def _engine_worker(state: DaemonState) -> None:
     finally:
         state.capture_closed.set()
         state.engine = None
+        state.active_model = None
 
 
 def run_daemon(port: int | None = None) -> None:
