@@ -1,6 +1,6 @@
 [project]
 name = "gptwake"
-version = "0.3.0"
+version = "0.3.1"
 description = "Local Hey GPT wake-word detection and optional voice integration"
 readme = "README.md"
 license = { text = "MIT" }
