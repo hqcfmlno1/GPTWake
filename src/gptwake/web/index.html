@@ -124,7 +124,8 @@
       align-items: center;
     }
 
-    input[type="text"] {
+    input[type="text"],
+    select {
       flex: 1;
       min-width: 220px;
       background: #0f172a;
@@ -136,7 +137,8 @@
       outline: none;
     }
 
-    input[type="text"]:focus {
+    input[type="text"]:focus,
+    select:focus {
       border-color: var(--primary);
     }
 
@@ -310,6 +312,14 @@
       </div>
       <hr style="border: none; border-top: 1px solid var(--border);" />
       <div>
+        <label for="modelSelect" style="font-weight: 600;">Detection model</label>
+        <div class="row">
+          <select id="modelSelect" onchange="saveModel(this.value)" disabled></select>
+        </div>
+        <div class="meta" id="modelStatus" aria-live="polite"></div>
+      </div>
+      <hr style="border: none; border-top: 1px solid var(--border);" />
+      <div>
         <div class="row" style="justify-content: space-between; margin-bottom: 6px;">
           <div style="font-weight: 600;">Wake word threshold</div>
           <code id="thresholdValue" style="color: var(--info); font-weight: 600;">0.78</code>
@@ -321,7 +331,7 @@
           <input
             type="range"
             id="thresholdSlider"
-            min="0.50"
+            min="0.10"
             max="0.99"
             step="0.01"
             value="0.78"
@@ -340,7 +350,10 @@
   <script>
     let toastTimer = null;
     let thresholdDirty = false;
-    let defaultThreshold = 0.7812;
+    let defaultThreshold = 0.7616071312491287;
+    let selectedModel = null;
+    let savingModel = false;
+    let statusRequest = 0;
 
     function showToast(msg) {
       const el = document.getElementById("toast");
@@ -368,8 +381,10 @@
     }
 
     async function refreshStatus() {
+      const request = ++statusRequest;
       try {
         const s = await api("/api/status");
+        if (request !== statusRequest) return;
         document.getElementById("daemonMeta").textContent = `PID ${s.pid} • Port ${s.port} • CDP ${s.cdp_port}`;
         setBadge("daemonStatus", "Running", "dot-green");
 
@@ -410,12 +425,28 @@
           s.default_session_url || s.last_session_url || "None";
         document.getElementById("autostartToggle").checked = Boolean(s.autostart);
 
+        if (Array.isArray(s.models) && !savingModel) {
+          const select = document.getElementById("modelSelect");
+          select.replaceChildren(...s.models.map(model => new Option(model.label, model.id)));
+          select.value = s.model;
+          select.disabled = false;
+          if (s.model !== selectedModel) thresholdDirty = false;
+          selectedModel = s.model;
+          const active = s.models.find(model => model.id === s.active_model);
+          const pending = s.model !== s.active_model && s.engine_state !== "error";
+          document.getElementById("modelStatus").textContent = pending
+            ? (["opening", "paused"].includes(s.engine_state)
+              ? "The selected model will load after ChatGPT Voice ends."
+              : "Loading the selected model…")
+            : (active ? "Active model: " + active.label : "");
+        }
+
         if (typeof s.default_threshold === "number") {
           defaultThreshold = s.default_threshold;
         }
         if (typeof s.threshold === "number" && !thresholdDirty) {
           document.getElementById("thresholdSlider").value = s.threshold.toFixed(2);
-          document.getElementById("thresholdValue").textContent = s.threshold.toFixed(2);
+          document.getElementById("thresholdValue").textContent = s.threshold.toFixed(4);
         }
 
         const linked = Boolean(s.chatgpt_linked);
@@ -423,6 +454,8 @@
         document.getElementById("btnLogin").style.display = linked ? "none" : "inline-block";
         document.getElementById("btnRelink").style.display = linked ? "inline-block" : "none";
       } catch (err) {
+        if (request !== statusRequest) return;
+        document.getElementById("modelSelect").disabled = true;
         setBadge("daemonStatus", "Unavailable", "dot-red");
         setBadge("engineStatus", "—", "dot-gray");
         setBadge("browserStatus", "—", "dot-gray");
@@ -489,17 +522,39 @@
       }
     }
 
+    async function saveModel(model) {
+      if (savingModel || model === selectedModel) return;
+      const select = document.getElementById("modelSelect");
+      select.disabled = true;
+      savingModel = true;
+      ++statusRequest;
+      try {
+        const res = await api("/api/model", {
+          method: "POST",
+          body: JSON.stringify({ model }),
+        });
+        thresholdDirty = false;
+        showToast(res.deferred ? "Model saved. It will load after Voice ends." : "Model saved.");
+      } catch (err) {
+        showToast("Could not select the model. " + err.message);
+      } finally {
+        savingModel = false;
+        await refreshStatus();
+      }
+    }
+
     function onThresholdInput(val) {
       thresholdDirty = true;
       document.getElementById("thresholdValue").textContent = Number(val).toFixed(2);
     }
 
     async function saveThreshold() {
+      if (savingModel || !thresholdDirty) return;
       const val = parseFloat(document.getElementById("thresholdSlider").value);
       try {
         const res = await api("/api/threshold", {
           method: "POST",
-          body: JSON.stringify({ threshold: val }),
+          body: JSON.stringify({ threshold: val, model: selectedModel }),
         });
         thresholdDirty = false;
         showToast(`Wake word threshold updated: ${Number(res.threshold).toFixed(2)}`);
@@ -510,10 +565,11 @@
     }
 
     async function resetThreshold() {
+      if (savingModel) return;
       try {
         const res = await api("/api/threshold", {
           method: "POST",
-          body: JSON.stringify({ threshold: defaultThreshold, use_default: true }),
+          body: JSON.stringify({ threshold: defaultThreshold, use_default: true, model: selectedModel }),
         });
         thresholdDirty = false;
         showToast(`Default threshold restored: ${Number(res.threshold).toFixed(2)}`);

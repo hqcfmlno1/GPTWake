@@ -71,7 +71,7 @@ jobs:
           pulseaudio --start --exit-idle-time=-1
       - uses: astral-sh/setup-uv@v6
       - run: uv build
-      - name: Install the wheel and run CPU inference
+      - name: Install the wheel and test all bundled models
         run: |
           uv venv --python 3.12 /tmp/smoke-venv
           uv pip install --python /tmp/smoke-venv/bin/python --index https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match dist/*.whl

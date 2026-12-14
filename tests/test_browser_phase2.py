@@ -403,6 +403,7 @@ def test_daemon_web_and_api_endpoints(tmp_path, monkeypatch):
     fake_engine = MagicMock()
     fake_engine.threshold = config.DEFAULT_THRESHOLD
     state.engine = fake_engine
+    state.active_model = config.DEFAULT_MODEL
 
     assert client.post("/api/threshold", json={"threshold": 0.05}).status_code == 400
     assert client.post("/api/threshold", json={"threshold": 1.2}).status_code == 400

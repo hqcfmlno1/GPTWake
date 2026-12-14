@@ -257,3 +257,135 @@ def test_target_closes_when_browser_endpoint_is_gone():
 
     with patch("gptwake.browser.httpx.get", side_effect=httpx.ReadTimeout("Still waiting")):
         assert browser.voice_session_status(9222, "open-tab") == "unknown"
+
+
+def test_switch_model_after_voice_ends_and_keep_separate_thresholds(tmp_path, monkeypatch):
+    from queue import Empty, Queue
+    from threading import Thread
+
+    from fastapi.testclient import TestClient
+
+    from gptwake import config, daemon
+
+    old = config.DEFAULT_MODEL
+    new = "bcresnet3-distilled"
+    monkeypatch.setattr(config, "get_config_file", lambda: tmp_path / "config.json")
+    config.save_config(config.GPTWakeConfig(threshold=0.81))
+    state = daemon.DaemonState(port=8765, stop_event=Event())
+    client = TestClient(daemon.create_app(state))
+    voice_ended = Event()
+    voice_started = Event()
+    stream_started = Queue()
+    loaded = []
+
+    class FakeEngine:
+        def __init__(self, *, model, threshold, **kwargs):
+            loaded.append(model)
+            self.model = model
+            self.threshold = threshold
+
+        def run_loop(self, stop_event, on_wake):
+            stream_started.put((self.model, self.threshold))
+            if len(loaded) == 1:
+                return on_wake(0.9)
+            stop_event.wait(timeout=3)
+            return False
+
+    def trigger_wake(*, track_tab):
+        assert track_tab
+        assert state.capture_closed.is_set()
+        voice_started.set()
+        return "https://chatgpt.com", "target-1"
+
+    with (
+        patch("gptwake.engine.WakeWordEngine", FakeEngine),
+        patch("gptwake.daemon.trigger_wake", side_effect=trigger_wake),
+        patch(
+            "gptwake.daemon.voice_session_status",
+            side_effect=lambda *_: "closed" if voice_ended.is_set() else "active",
+        ),
+    ):
+        worker = Thread(target=daemon._engine_worker, args=(state,))
+        worker.start()
+        try:
+            assert stream_started.get(timeout=3) == (old, 0.81)
+            assert voice_started.wait(3)
+            assert client.post("/api/model", json={"model": "unknown"}).status_code == 400
+            response = client.post("/api/model", json={"model": new})
+            assert response.json() == {"model": new, "active_model": old, "deferred": True}
+            assert config.load_config().threshold == config.model_default_threshold(new)
+            assert (
+                client.post("/api/threshold", json={"threshold": 0.93, "model": old}).status_code
+                == 409
+            )
+            assert client.post("/api/threshold", json={"threshold": 0.93, "model": new}).json() == {
+                "threshold": 0.93,
+                "applied_live": False,
+            }
+            with pytest.raises(Empty):
+                stream_started.get(timeout=0.35)
+            assert loaded == [old]
+            voice_ended.set()
+            assert stream_started.get(timeout=3) == (new, 0.93)
+            assert client.post("/api/model", json={"model": old}).status_code == 200
+            assert stream_started.get(timeout=3) == (old, 0.81)
+            assert client.post("/api/model", json={"model": new}).status_code == 200
+            assert stream_started.get(timeout=3) == (new, 0.93)
+            response = client.post(
+                "/api/threshold", json={"threshold": 0.0, "use_default": True, "model": new}
+            )
+            assert response.json() == {
+                "threshold": config.model_default_threshold(new),
+                "applied_live": True,
+            }
+            assert config.load_config().model_thresholds == {old: 0.81}
+        finally:
+            state.stop_event.set()
+            state.capture_stop.set()
+            worker.join(timeout=3)
+    assert not worker.is_alive()
+
+
+def test_failed_model_change_resumes_previous_detector(tmp_path, monkeypatch):
+    from queue import Queue
+    from threading import Thread
+
+    from fastapi.testclient import TestClient
+
+    from gptwake import config, daemon
+
+    monkeypatch.setattr(config, "get_config_file", lambda: tmp_path / "config.json")
+    config.save_config(config.GPTWakeConfig(threshold=0.81))
+    state = daemon.DaemonState(port=8765, stop_event=Event())
+    client = TestClient(daemon.create_app(state))
+    stream_started = Queue()
+
+    class FakeEngine:
+        def __init__(self, *, model, threshold, **kwargs):
+            if model != config.DEFAULT_MODEL:
+                raise ValueError("Invalid weights")
+            self.threshold = threshold
+
+        def run_loop(self, stop_event, on_wake):
+            stream_started.put(self.threshold)
+            stop_event.wait(timeout=3)
+            return False
+
+    with patch("gptwake.engine.WakeWordEngine", FakeEngine):
+        worker = Thread(target=daemon._engine_worker, args=(state,))
+        worker.start()
+        try:
+            assert stream_started.get(timeout=3) == 0.81
+            assert (
+                client.post("/api/model", json={"model": "bcresnet3-distilled"}).status_code == 200
+            )
+            assert stream_started.get(timeout=3) == 0.81
+            assert state.active_model == config.DEFAULT_MODEL
+            assert config.load_config().model == config.DEFAULT_MODEL
+            assert state.engine_state == "listening"
+            assert "Invalid weights" in state.engine_error
+        finally:
+            state.stop_event.set()
+            state.capture_stop.set()
+            worker.join(timeout=3)
+    assert not worker.is_alive()

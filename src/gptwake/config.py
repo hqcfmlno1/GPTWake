@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from urllib.parse import urlparse
 
 from platformdirs import user_cache_dir, user_config_dir, user_data_dir, user_log_dir
 
-from gptwake.model_release import load_bundle
+from gptwake.model_release import DEFAULT_MODEL, MODELS, load_bundle
 
 APP_NAME = "gptwake"
 DEFAULT_ANCHOR_URL = "https://chatgpt.com"
@@ -36,6 +37,31 @@ class GPTWakeConfig:
     cpu_threads: int = DEFAULT_CPU_THREADS
     input_device: int | str | None = None
     threshold_override: bool = False
+    model: str = DEFAULT_MODEL
+    model_thresholds: dict[str, float] = field(default_factory=dict)
+
+    @property
+    def default_threshold(self) -> float:
+        return model_default_threshold(self.model)
+
+    def select_model(self, model: str) -> None:
+        if model not in MODELS:
+            raise ValueError(f"Unknown detection model: {model}.")
+        self.model = model
+        self.threshold_override = model in self.model_thresholds
+        self.threshold = self.model_thresholds.get(model, self.default_threshold)
+
+
+def model_default_threshold(model: str) -> float:
+    return (
+        DEFAULT_THRESHOLD
+        if model == DEFAULT_MODEL
+        else load_bundle(model=model)["threshold_probability"]
+    )
+
+
+def _is_probability(value: object) -> bool:
+    return type(value) in (int, float) and 0.0 <= value <= 1.0
 
 
 def get_config_dir() -> Path:
@@ -120,26 +146,48 @@ def load_config() -> GPTWakeConfig:
     if not isinstance(raw, dict):
         return GPTWakeConfig()
 
-    defaults = asdict(GPTWakeConfig())
-    filtered = {k: raw[k] for k in defaults if k in raw}
-    threshold = raw.get("threshold")
-    legacy_default = "threshold_override" not in raw and threshold == LEGACY_DEFAULT_THRESHOLD
-    if threshold is None or legacy_default:
-        filtered["threshold"] = DEFAULT_THRESHOLD
-        filtered["threshold_override"] = False
+    fields = asdict(GPTWakeConfig())
+    filtered = {k: raw[k] for k in fields if k in raw}
+    model = raw.get("model")
+    if not isinstance(model, str) or model not in MODELS:
+        model = DEFAULT_MODEL
+
+    saved = raw.get("model_thresholds")
+    if isinstance(saved, dict):
+        thresholds = {
+            key: value for key, value in saved.items() if key in MODELS and _is_probability(value)
+        }
     else:
-        filtered["threshold_override"] = True
-    return GPTWakeConfig(**filtered)
+        legacy = raw.get("threshold")
+        implicit_default = "threshold_override" not in raw and legacy == LEGACY_DEFAULT_THRESHOLD
+        thresholds = (
+            {DEFAULT_MODEL: legacy} if _is_probability(legacy) and not implicit_default else {}
+        )
+
+    filtered["model_thresholds"] = thresholds
+    cfg = GPTWakeConfig(**filtered)
+    cfg.select_model(model)
+    return cfg
 
 
 def save_config(cfg: GPTWakeConfig) -> Path:
-    """Persist configuration to config.json."""
+    """Persist the selected model and its threshold in an atomic write."""
     cfg_file = get_config_file()
     payload = asdict(cfg)
-    payload["threshold_override"] = cfg.threshold_override or cfg.threshold != DEFAULT_THRESHOLD
-    if not payload["threshold_override"]:
-        payload["threshold"] = None
-    cfg_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    overrides = payload["model_thresholds"]
+    if cfg.threshold_override or cfg.threshold != cfg.default_threshold:
+        overrides[cfg.model] = cfg.threshold
+    else:
+        overrides.pop(cfg.model, None)
+    payload["threshold_override"] = cfg.model in overrides
+    payload["threshold"] = overrides.get(cfg.model)
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=cfg_file.parent, delete=False) as tmp:
+        temp = Path(tmp.name)
+    try:
+        temp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        temp.replace(cfg_file)
+    finally:
+        temp.unlink(missing_ok=True)
     return cfg_file
 
 

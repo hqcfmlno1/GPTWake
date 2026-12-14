@@ -11,7 +11,6 @@ import httpx
 import typer
 
 from gptwake.config import (
-    DEFAULT_THRESHOLD,
     get_log_file,
     get_pid_file,
     load_config,
@@ -20,6 +19,7 @@ from gptwake.config import (
     set_last_session_url,
     validate_anchor_url,
 )
+from gptwake.model_release import MODELS
 from gptwake.platform import get_platform
 from gptwake.trigger import trigger_wake
 
@@ -36,6 +36,9 @@ threshold_app = typer.Typer(
     help="Manage wake-word detection sensitivity threshold.", no_args_is_help=True
 )
 
+model_app = typer.Typer(help="Choose the wake-word model.", no_args_is_help=True)
+
+app.add_typer(model_app, name="model")
 app.add_typer(anchor_app, name="anchor")
 app.add_typer(autostart_app, name="autostart")
 app.add_typer(threshold_app, name="threshold")
@@ -250,11 +253,57 @@ def autostart_disable() -> None:
     typer.echo("Autostart disabled.")
 
 
+@model_app.command("list")
+def model_list() -> None:
+    """List available models and show which one is selected."""
+    selected = load_config().model
+    for model, bundle in MODELS.items():
+        suffix = " (selected)" if model == selected else ""
+        typer.echo(f"{model}  {bundle.label}{suffix}")
+
+
+@model_app.command("set")
+def model_set(model: str) -> None:
+    """Select a model by its ID from gptwake model list."""
+    cfg = load_config()
+    try:
+        cfg.select_model(model)
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+
+    result = _update_settings(cfg.port, "model", {"model": model})
+    if result is None:
+        save_config(cfg)
+    suffix = " Will load after ChatGPT Voice ends." if result and result["deferred"] else ""
+    typer.echo(f"Selected {MODELS[model].label}.{suffix}")
+
+
+def _update_settings(port: int, endpoint: str, data: dict) -> dict | None:
+    """Update the running daemon, or return None if it is stopped."""
+    try:
+        resp = httpx.post(f"{_base_url(port)}/api/{endpoint}", json=data, timeout=10.0)
+        resp.raise_for_status()
+    except httpx.ConnectError:
+        return None
+    except httpx.HTTPStatusError as exc:
+        try:
+            detail = exc.response.json().get("detail", str(exc))
+        except ValueError:
+            detail = str(exc)
+        typer.echo(f"Could not update GPTWake settings. {detail}", err=True)
+        raise typer.Exit(code=1) from exc
+    except httpx.HTTPError as exc:
+        typer.echo(f"Could not update GPTWake settings. {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    return resp.json()
+
+
 @threshold_app.command("show")
 def threshold_show() -> None:
     """Display the currently configured wake-word detection threshold."""
     cfg = load_config()
-    typer.echo(f"Threshold: {cfg.threshold:.4f} (default: {DEFAULT_THRESHOLD:.4f})")
+    typer.echo(f"Threshold: {cfg.threshold:.4f} (default: {cfg.default_threshold:.4f})")
 
 
 @threshold_app.command("set")
@@ -269,32 +318,25 @@ def threshold_set(
     _apply_threshold(value, use_default=False)
 
 
-def _apply_threshold(value: float, *, use_default: bool) -> None:
+def _apply_threshold(value: float | None, *, use_default: bool) -> None:
     cfg = load_config()
-    cfg.threshold = value
-    cfg.threshold_override = not use_default
-    save_config(cfg)
-
-    applied_live = False
-    try:
-        resp = httpx.post(
-            f"{_base_url(cfg.port)}/api/threshold",
-            json={"threshold": value, "use_default": use_default},
-            timeout=2.0,
-        )
-        if resp.status_code == 200:
-            applied_live = bool(resp.json().get("applied_live", False))
-    except httpx.HTTPError:
-        pass
-
-    suffix = " (applied live to running daemon)" if applied_live else ""
+    value = cfg.default_threshold if value is None else value
+    data = {"threshold": value, "use_default": use_default, "model": cfg.model}
+    result = _update_settings(cfg.port, "threshold", data)
+    if result is None:
+        cfg.threshold = value
+        cfg.threshold_override = not use_default
+        save_config(cfg)
+    else:
+        value = result["threshold"]
+    suffix = " (applied live to running daemon)" if result and result["applied_live"] else ""
     typer.echo(f"Threshold set to: {value:.4f}{suffix}")
 
 
 @threshold_app.command("reset")
 def threshold_reset() -> None:
-    """Reset the wake-word detection threshold back to default."""
-    _apply_threshold(DEFAULT_THRESHOLD, use_default=True)
+    """Restore the selected model's calibrated threshold."""
+    _apply_threshold(None, use_default=True)
 
 
 @app.command()
