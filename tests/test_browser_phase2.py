@@ -8,8 +8,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-from gptwake import browser, config, daemon, trigger
+from gptwake import browser, cli, config, daemon, trigger
 
 
 def test_state_json_roundtrip(tmp_path, monkeypatch):
@@ -316,6 +317,83 @@ def test_activate_voice_session_clicks_start_button_and_saves_session(tmp_path, 
     visible_btn.click.assert_called_once_with(timeout=3000)
 
 
+@pytest.mark.parametrize("voice_status", ["active", "inactive", None])
+def test_activate_voice_session_keeps_loaded_tab_available_for_retry(
+    voice_status, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(config, "user_data_dir", lambda _app: str(tmp_path))
+    monkeypatch.setattr(config, "user_config_dir", lambda _app: str(tmp_path))
+    page = MagicMock(url="https://chatgpt.com/")
+    page.is_closed.return_value = False
+    page.locator.return_value.all.return_value = []
+    page.wait_for_function.side_effect = PlaywrightTimeoutError("Voice confirmation timed out")
+    context = MagicMock(pages=[])
+    remote = MagicMock(contexts=[context])
+    playwright = MagicMock()
+    playwright.__enter__.return_value.chromium.connect_over_cdp.return_value = remote
+
+    def open_page(_browser):
+        context.pages.append(page)
+        return page, "target-1"
+
+    with (
+        patch("gptwake.browser.ensure_browser_running", return_value=9222),
+        patch("gptwake.browser._open_background_page", side_effect=open_page) as open_background,
+        patch("gptwake.browser._page_target_id", return_value="target-1"),
+        patch("gptwake.browser._click_voice_mode_button", return_value=voice_status is not None),
+        patch("gptwake.browser.voice_session_status", return_value=voice_status) as status,
+        patch("gptwake.browser._schedule_session_url_sync"),
+        patch("playwright.sync_api.sync_playwright", return_value=playwright),
+    ):
+        for _ in range(2):
+            if voice_status == "active":
+                assert browser.activate_voice_session(anchor="default", track_tab=True) == (
+                    page.url,
+                    "target-1",
+                )
+            else:
+                error = "Could not start" if voice_status is None else "Could not confirm"
+                with pytest.raises(RuntimeError, match=error):
+                    browser.activate_voice_session(anchor="default", track_tab=True)
+
+    assert status.call_count == (0 if voice_status is None else 2)
+    open_background.assert_called_once()
+    page.close.assert_not_called()
+    page.bring_to_front.assert_not_called()
+
+
+@pytest.mark.parametrize("running", [False, True])
+def test_cli_web_never_enables_detection(running, tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "load_config", lambda: config.GPTWakeConfig(port=8765))
+    platform = MagicMock()
+    status = {"pid": 1, "engine_enabled": False}
+    with (
+        patch("gptwake.cli._fetch_status", side_effect=[status] if running else [None, status]),
+        patch("gptwake.cli.get_platform", return_value=platform),
+        patch("gptwake.cli._read_pid", return_value=None),
+        patch("gptwake.cli.get_log_file", return_value=tmp_path / "gptwake.log"),
+        patch("gptwake.cli._update_settings") as update,
+        patch("gptwake.cli.webbrowser.open") as open_web,
+    ):
+        cli.web()
+    if running:
+        platform.spawn_daemon.assert_not_called()
+    else:
+        assert platform.spawn_daemon.call_args.args[0][-1] == "--no-engine"
+    update.assert_not_called()
+    open_web.assert_called_once_with("http://127.0.0.1:8765/", new=2)
+
+
+def test_cli_start_enables_detection_on_existing_dashboard_daemon():
+    with (
+        patch("gptwake.cli.load_config", return_value=config.GPTWakeConfig(port=8765)),
+        patch("gptwake.cli._fetch_status", return_value={"pid": 1, "engine_enabled": False}),
+        patch("gptwake.cli._update_settings", return_value={"enabled": True}) as update,
+    ):
+        cli.start()
+    update.assert_called_once_with(8765, "engine", {"enabled": True})
+
+
 def test_daemon_web_and_api_endpoints(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "user_data_dir", lambda _app: str(tmp_path / "data"))
     monkeypatch.setattr(config, "user_config_dir", lambda _app: str(tmp_path / "cfg"))
@@ -398,6 +476,13 @@ def test_daemon_web_and_api_endpoints(tmp_path, monkeypatch):
         fake_platform.enable_autostart.assert_called_once()
         assert client.post("/api/autostart", json={"enabled": False}).json() == {"enabled": False}
         fake_platform.disable_autostart.assert_called_once()
+
+    # POST /api/engine toggles listening without stopping the daemon.
+    response = client.post("/api/engine", json={"enabled": False})
+    assert response.json() == {"enabled": False, "engine_state": "disabled"}
+    assert state.capture_stop.is_set()
+    response = client.post("/api/engine", json={"enabled": True})
+    assert response.json() == {"enabled": True, "engine_state": "paused"}
 
     # POST /api/threshold (invalid + valid live update)
     fake_engine = MagicMock()
