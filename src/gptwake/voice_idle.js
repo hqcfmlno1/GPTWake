@@ -1,6 +1,12 @@
 (() => {
     if (window !== window.top || location.origin !== "https://chatgpt.com" ||
-            window.__gptwakeVoiceIdle || !window.RTCPeerConnection) return;
+            !window.RTCPeerConnection) return;
+
+    const scriptVersion = "voice-idle-v3";
+    if (window.__gptwakeVoiceIdleVersion === scriptVersion) return;
+    if (window.__gptwakeVoiceIdle) {
+        try { window.__gptwakeVoiceIdle(false, false, ""); } catch {}
+    }
 
     const idleMs = 5000;
     const maxSampleGapMs = 1200;
@@ -115,6 +121,10 @@
         // Ignore isolated mic spikes such as clicks, but wait for a quiet reading before ending Voice.
         micActiveSince = micActive ? (micActiveSince ?? now) : null;
         const sustainedMic = micActiveSince !== null && now - micActiveSince >= micConfirmationMs;
+        if (idleSince !== null && sustainedMic && !speakerActive) {
+            // A sustained new user turn invalidates the completed assistant reply.
+            turn.finished = false;
+        }
         if (speakerActive || sustainedMic) {
             idleSince = null;
             return;
@@ -154,4 +164,5 @@
         sample(current, current.revision, generation, endSelector)
             .catch(resetTimer).finally(() => { pending = false; });
     };
+    window.__gptwakeVoiceIdleVersion = scriptVersion;
 })();

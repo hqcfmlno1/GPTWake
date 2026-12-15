@@ -139,7 +139,9 @@ test("sustained microphone activity at the deadline restarts the five seconds", 
     await voice.tick(3, { mic: true });
     await voice.tick(20);
     assert.equal(voice.clicks(), 0);
-    await voice.tick(1);
+    voice.start();
+    voice.finish();
+    await voice.tick(22);
     assert.equal(voice.clicks(), 1);
 });
 
