@@ -431,6 +431,10 @@ def test_daemon_web_and_api_endpoints(tmp_path, monkeypatch):
         assert body["anchor"] == "default"
         assert body["chatgpt_linked"] is True
         assert body["browser_connected"] is False
+        assert body["auto_end_voice"] is True
+
+    assert client.post("/api/voice/auto-end", json={"enabled": False}).json() == {"enabled": False}
+    assert config.load_config().auto_end_voice is False
 
     # POST /api/anchor (invalid + valid)
     assert client.post("/api/anchor", json={"url": "not-a-url"}).status_code == 400

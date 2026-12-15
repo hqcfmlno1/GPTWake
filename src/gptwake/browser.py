@@ -36,10 +36,8 @@ _BROWSER_LOCK = threading.Lock()
 _LAST_COOKIE_CHECK_AT = 0.0
 _COOKIE_CHECK_INTERVAL_SECONDS = 5.0
 
-VOICE_ACTIVE_SELECTORS: tuple[str, ...] = (
+VOICE_END_SELECTORS: tuple[str, ...] = (
     'button[aria-label="End Voice"]',
-    'button[aria-label="Turn off microphone"]',
-    'button[aria-label="Turn on microphone"]',
     '[data-testid="stop-voice-button"]',
     '[data-testid="close-voice-mode-button"]',
     'button[aria-label*="End voice" i]',
@@ -48,6 +46,12 @@ VOICE_ACTIVE_SELECTORS: tuple[str, ...] = (
     'button[aria-label*="Kết thúc chế độ giọng nói" i]',
     'button[aria-label*="Tắt chế độ giọng nói" i]',
     'button[aria-label*="Thoát chế độ giọng nói" i]',
+)
+
+VOICE_ACTIVE_SELECTORS = (
+    *VOICE_END_SELECTORS,
+    'button[aria-label="Turn off microphone"]',
+    'button[aria-label="Turn on microphone"]',
 )
 
 VOICE_START_SELECTORS: tuple[str, ...] = (
@@ -61,6 +65,7 @@ VOICE_START_SELECTORS: tuple[str, ...] = (
 
 VOICE_ACTIVE_COMBINED = ", ".join(VOICE_ACTIVE_SELECTORS)
 VOICE_START_COMBINED = ", ".join(VOICE_START_SELECTORS)
+_VOICE_IDLE_SCRIPT = Path(__file__).with_name("voice_idle.js").read_text(encoding="utf-8")
 _VOICE_MODE_VISIBLE = (
     f"() => Array.from(document.querySelectorAll({json.dumps(VOICE_ACTIVE_COMBINED)}))"
     ".some(el => el.offsetParent !== null || el.getClientRects().length > 0)"
@@ -461,7 +466,7 @@ def _schedule_session_url_sync(port: int, target_id: str, pending: str) -> None:
 
 
 def voice_session_status(
-    port: int, target_id: str
+    port: int, target_id: str, *, auto_end: bool | None = None
 ) -> Literal["active", "inactive", "closed", "unknown"]:
     """Check Voice Mode on the tab opened for this wake session."""
     from websockets.sync.client import connect
@@ -483,6 +488,14 @@ def voice_session_status(
     if not ws_url:
         return "unknown"
 
+    expression = f"({_VOICE_MODE_VISIBLE})()"
+    if auto_end is not None:
+        setting = json.dumps(auto_end)
+        end_selector = json.dumps(", ".join(VOICE_END_SELECTORS))
+        expression = (
+            f"(() => {{ const active = {expression}; "
+            f"window.__gptwakeVoiceIdle?.(active, {setting}, {end_selector}); return active; }})()"
+        )
     try:
         with connect(ws_url, open_timeout=0.8, close_timeout=0.2) as ws:
             ws.send(
@@ -491,7 +504,7 @@ def voice_session_status(
                         "id": 1,
                         "method": "Runtime.evaluate",
                         "params": {
-                            "expression": f"({_VOICE_MODE_VISIBLE})()",
+                            "expression": expression,
                             "returnByValue": True,
                         },
                     }
@@ -699,9 +712,18 @@ def activate_voice_session(
                 if page is None:
                     page, target_id = _open_background_page(browser)
                     new_page = page
-                    page.goto(target_url, wait_until="domcontentloaded")
                 else:
                     target_id = _page_target_id(page)
+                if track_tab and cfg.auto_end_voice and _is_chatgpt_url(target_url):
+                    try:
+                        if new_page is not None:
+                            page.add_init_script(_VOICE_IDLE_SCRIPT)
+                        else:
+                            page.evaluate(_VOICE_IDLE_SCRIPT)
+                    except Exception:
+                        logger.debug("Could not set up the Voice idle detector.", exc_info=True)
+                if new_page is not None:
+                    page.goto(target_url, wait_until="domcontentloaded")
                 if (
                     is_default_anchor
                     and target_url != DEFAULT_ANCHOR_URL
