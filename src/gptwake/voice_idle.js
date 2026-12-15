@@ -1,20 +1,29 @@
 (() => {
     if (window !== window.top || location.origin !== "https://chatgpt.com" ||
-            window.__gptwakeVoiceIdle || !window.RTCPeerConnection) return;
+            !window.RTCPeerConnection) return;
+
+    const scriptVersion = "voice-idle-v3";
+    if (window.__gptwakeVoiceIdleVersion === scriptVersion) return;
+    if (window.__gptwakeVoiceIdle) {
+        try { window.__gptwakeVoiceIdle(false, false, ""); } catch {}
+    }
 
     const idleMs = 5000;
     const maxSampleGapMs = 1200;
     const activityPower = 0.005 ** 2;
+    const micConfirmationMs = 500;
     let current = null;
     let enabled = false;
     let pending = false;
     let generation = 0;
     let lastPoll = null;
     let idleSince = null;
+    let micActiveSince = null;
     let previous = new Map();
 
     function resetTimer() {
         idleSince = null;
+        micActiveSince = null;
         previous = new Map();
     }
 
@@ -82,8 +91,8 @@
         }
         const next = new Map();
         const measured = new Set();
-        let userTalking = false;
-        let assistantTalking = false;
+        let micActive = false;
+        let speakerActive = false;
         for (const row of stats.values()) {
             if (row.kind !== "audio" || !["media-source", "inbound-rtp"].includes(row.type) ||
                     !Number.isFinite(row.totalAudioEnergy) ||
@@ -93,25 +102,35 @@
             if (!old) continue;
             const duration = row.totalSamplesDuration - old.totalSamplesDuration;
             const energy = row.totalAudioEnergy - old.totalAudioEnergy;
-            if (duration <= 0 || energy < 0 ||
-                    row.timestamp - old.timestamp > maxSampleGapMs) continue;
+            const statsAge = row.timestamp - old.timestamp;
+            if (!Number.isFinite(statsAge) || statsAge <= 0 || statsAge > maxSampleGapMs ||
+                    duration < 0 || energy < 0 || (duration === 0 && energy !== 0)) continue;
+            // Fresh stats can contain unchanged counters during silence suppression.
             measured.add(row.type);
-            if (energy / duration > activityPower) {
-                if (row.type === "media-source") userTalking = true;
-                else assistantTalking = true;
+            if (duration > 0 && energy / duration > activityPower) {
+                if (row.type === "media-source") micActive = true;
+                else speakerActive = true;
             }
         }
         previous = next;
-        if (idleSince !== null && userTalking && !assistantTalking) {
-            // Once the user starts another turn, wait for its reply to finish.
+        if (measured.size !== 2) {
+            idleSince = null;
+            micActiveSince = null;
+            return;
+        }
+        // Ignore isolated mic spikes such as clicks, but wait for a quiet reading before ending Voice.
+        micActiveSince = micActive ? (micActiveSince ?? now) : null;
+        const sustainedMic = micActiveSince !== null && now - micActiveSince >= micConfirmationMs;
+        if (idleSince !== null && sustainedMic && !speakerActive) {
+            // A sustained new user turn invalidates the completed assistant reply.
             turn.finished = false;
         }
-        if (userTalking || assistantTalking || measured.size !== 2) {
+        if (speakerActive || sustainedMic) {
             idleSince = null;
             return;
         }
         idleSince ??= now;
-        if (now - idleSince < idleMs) return;
+        if (micActive || now - idleSince < idleMs) return;
 
         const button = [...document.querySelectorAll(endSelector)].find(node =>
             node.getClientRects().length && !node.disabled &&
@@ -145,4 +164,5 @@
         sample(current, current.revision, generation, endSelector)
             .catch(resetTimer).finally(() => { pending = false; });
     };
+    window.__gptwakeVoiceIdleVersion = scriptVersion;
 })();

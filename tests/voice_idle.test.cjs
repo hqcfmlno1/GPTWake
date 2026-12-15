@@ -11,6 +11,9 @@ function setup() {
     let clicks = 0;
     let micEnergy = 0;
     let speakerEnergy = 0;
+    let micDuration = 0;
+    let speakerDuration = 0;
+    let statsTime = 0;
     const channel = {
         addEventListener(_name, callback) { this.receive = callback; },
     };
@@ -21,9 +24,11 @@ function setup() {
             createDataChannel() { return channel; }
             async getStats() {
                 return [
-                    { id: "mic", kind: "audio", type: "media-source", totalAudioEnergy: micEnergy },
-                    { id: "output", kind: "audio", type: "inbound-rtp", totalAudioEnergy: speakerEnergy },
-                ].map(row => ({ ...row, timestamp: time, totalSamplesDuration: time / 1000 }));
+                    { id: "mic", kind: "audio", type: "media-source", totalAudioEnergy: micEnergy,
+                        totalSamplesDuration: micDuration },
+                    { id: "output", kind: "audio", type: "inbound-rtp", totalAudioEnergy: speakerEnergy,
+                        totalSamplesDuration: speakerDuration },
+                ].map(row => ({ ...row, timestamp: statsTime }));
             }
         },
     };
@@ -57,6 +62,9 @@ function setup() {
         async tick(count, signal = {}) {
             for (let i = 0; i < count; i++) {
                 time += 250;
+                if (!signal.stale) statsTime = time;
+                if (!signal.pauseMicSamples) micDuration += 0.25;
+                if (!signal.pauseSpeakerSamples) speakerDuration += 0.25;
                 if (signal.mic) micEnergy += 0.001;
                 if (signal.speaker) speakerEnergy += 0.001;
                 window.__gptwakeVoiceIdle(signal.open !== false, signal.enabled !== false, "button");
@@ -87,8 +95,6 @@ test("a follow-up inside the timeout waits for a new completed answer", async ()
     voice.finish();
     await voice.tick(18);
     await voice.tick(1, { mic: true });
-    await voice.tick(30);
-    assert.equal(voice.clicks(), 0);
     voice.start("user");
     voice.finish();
     await voice.tick(30);
@@ -97,6 +103,63 @@ test("a follow-up inside the timeout waits for a new completed answer", async ()
     voice.finish();
     await voice.tick(22);
     assert.equal(voice.clicks(), 1);
+});
+
+test("repeated isolated microphone spikes leave the five-second timer running", async () => {
+    const voice = setup();
+    voice.start();
+    voice.finish();
+    await voice.tick(2);
+    for (let i = 0; i < 6; i++) {
+        await voice.tick(1, { mic: true });
+        await voice.tick(2);
+    }
+    await voice.tick(1);
+    assert.equal(voice.clicks(), 0);
+    await voice.tick(1);
+    assert.equal(voice.clicks(), 1);
+});
+
+test("a microphone spike at the deadline waits for the next quiet reading", async () => {
+    const voice = setup();
+    voice.start();
+    voice.finish();
+    await voice.tick(21);
+    await voice.tick(1, { mic: true });
+    assert.equal(voice.clicks(), 0);
+    await voice.tick(1);
+    assert.equal(voice.clicks(), 1);
+});
+
+test("sustained microphone activity at the deadline restarts the five seconds", async () => {
+    const voice = setup();
+    voice.start();
+    voice.finish();
+    await voice.tick(21);
+    await voice.tick(3, { mic: true });
+    await voice.tick(20);
+    assert.equal(voice.clicks(), 0);
+    voice.start();
+    voice.finish();
+    await voice.tick(22);
+    assert.equal(voice.clicks(), 1);
+});
+
+test("fresh WebRTC stats with no new audio samples allow a silent session to end", async () => {
+    const voice = setup();
+    voice.start();
+    voice.finish();
+    await voice.tick(22, { pauseMicSamples: true, pauseSpeakerSamples: true });
+    assert.equal(voice.clicks(), 1);
+});
+
+test("stale WebRTC stats do not count as silence", async () => {
+    const voice = setup();
+    voice.start();
+    voice.finish();
+    await voice.tick(18);
+    await voice.tick(25, { stale: true, pauseMicSamples: true, pauseSpeakerSamples: true });
+    assert.equal(voice.clicks(), 0);
 });
 
 test("a monitoring gap or a disabled setting clears the timer", async () => {
