@@ -175,6 +175,7 @@ def create_app(state: DaemonState) -> FastAPI:
             "models": [{"id": key, "label": bundle.label} for key, bundle in MODELS.items()],
             "chatgpt_linked": refresh_chatgpt_linked_status(cfg.cdp_port),
             "autostart": _safe_autostart_enabled(),
+            "auto_end_voice": cfg.auto_end_voice,
             "browser_connected": is_cdp_running(cfg.cdp_port),
         }
 
@@ -229,6 +230,14 @@ def create_app(state: DaemonState) -> FastAPI:
                 else:
                     state.engine_state = "paused" if state.session_target else "loading"
             return {"enabled": state.engine_enabled, "engine_state": state.engine_state}
+
+    @app.post("/api/voice/auto-end")
+    def post_api_voice_auto_end(payload: EnginePayload) -> dict:
+        with state.session_lock:
+            cfg = load_config()
+            cfg.auto_end_voice = payload.enabled
+            save_config(cfg)
+        return {"enabled": cfg.auto_end_voice}
 
     @app.post("/api/model")
     def post_api_model(payload: ModelPayload) -> dict:
@@ -361,7 +370,7 @@ def _engine_worker(state: DaemonState) -> None:
                 target, port = state.session_target, state.session_port
 
             if target is not None and port is not None:
-                status = voice_session_status(port, target)
+                status = voice_session_status(port, target, auto_end=load_config().auto_end_voice)
                 # Allow for a brief disappearance of the controls during a UI update.
                 inactive_checks = inactive_checks + 1 if status == "inactive" else 0
                 unknown_checks = unknown_checks + 1 if status == "unknown" else 0

@@ -39,6 +39,7 @@ class GPTWakeConfig:
     threshold_override: bool = False
     model: str = DEFAULT_MODEL
     model_thresholds: dict[str, float] = field(default_factory=dict)
+    auto_end_voice: bool = True
 
     @property
     def default_threshold(self) -> float:
@@ -148,6 +149,8 @@ def load_config() -> GPTWakeConfig:
 
     fields = asdict(GPTWakeConfig())
     filtered = {k: raw[k] for k in fields if k in raw}
+    if type(filtered.get("auto_end_voice")) is not bool:
+        filtered.pop("auto_end_voice", None)
     model = raw.get("model")
     if not isinstance(model, str) or model not in MODELS:
         model = DEFAULT_MODEL

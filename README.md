@@ -12,6 +12,11 @@ Use `gptwake model list` to list model IDs and
 `gptwake model set bcresnet3-distilled` to select the distilled model. If a
 ChatGPT Voice session is open, the selected model loads when the session ends.
 
+By default, GPTWake ends Voice after a completed reply and five seconds of
+silence on both sides when the browser can confirm those signals. The chat tab
+stays open and wake detection resumes. Turn off **End idle Voice sessions** in
+the dashboard to control Voice manually.
+
 See [Model and package releases](docs/releases.md) for CI/CD and
 [GPTWake datasets](data/README.md) for data and training provenance.
 

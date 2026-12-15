@@ -160,7 +160,7 @@ def test_worker_restarts_capture_when_voice_ends_or_tab_closes(end_status):
             stop_event.wait(timeout=2)
             return False
 
-    def session_status(port, target):
+    def session_status(port, target, *, auto_end):
         assert target == "target-1"
         return end_status if voice_ended.is_set() else "active"
 
@@ -393,7 +393,7 @@ def test_switch_model_after_voice_ends_and_keep_separate_thresholds(tmp_path, mo
         patch("gptwake.daemon.trigger_wake", side_effect=trigger_wake),
         patch(
             "gptwake.daemon.voice_session_status",
-            side_effect=lambda *_: "closed" if voice_ended.is_set() else "active",
+            side_effect=lambda *_, **_kwargs: "closed" if voice_ended.is_set() else "active",
         ),
     ):
         worker = Thread(target=daemon._engine_worker, args=(state,))
