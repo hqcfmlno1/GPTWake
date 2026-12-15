@@ -95,8 +95,6 @@ test("a follow-up inside the timeout waits for a new completed answer", async ()
     voice.finish();
     await voice.tick(18);
     await voice.tick(1, { mic: true });
-    await voice.tick(8);
-    assert.equal(voice.clicks(), 0);
     voice.start("user");
     voice.finish();
     await voice.tick(30);
@@ -107,12 +105,38 @@ test("a follow-up inside the timeout waits for a new completed answer", async ()
     assert.equal(voice.clicks(), 1);
 });
 
-test("a microphone noise spike restarts the five seconds without requiring a new reply", async () => {
+test("repeated isolated microphone spikes leave the five-second timer running", async () => {
     const voice = setup();
     voice.start();
     voice.finish();
-    await voice.tick(18);
+    await voice.tick(2);
+    for (let i = 0; i < 6; i++) {
+        await voice.tick(1, { mic: true });
+        await voice.tick(2);
+    }
+    await voice.tick(1);
+    assert.equal(voice.clicks(), 0);
+    await voice.tick(1);
+    assert.equal(voice.clicks(), 1);
+});
+
+test("a microphone spike at the deadline waits for the next quiet reading", async () => {
+    const voice = setup();
+    voice.start();
+    voice.finish();
+    await voice.tick(21);
     await voice.tick(1, { mic: true });
+    assert.equal(voice.clicks(), 0);
+    await voice.tick(1);
+    assert.equal(voice.clicks(), 1);
+});
+
+test("sustained microphone activity at the deadline restarts the five seconds", async () => {
+    const voice = setup();
+    voice.start();
+    voice.finish();
+    await voice.tick(21);
+    await voice.tick(3, { mic: true });
     await voice.tick(20);
     assert.equal(voice.clicks(), 0);
     await voice.tick(1);

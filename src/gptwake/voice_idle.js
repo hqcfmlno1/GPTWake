@@ -5,16 +5,19 @@
     const idleMs = 5000;
     const maxSampleGapMs = 1200;
     const activityPower = 0.005 ** 2;
+    const micConfirmationMs = 500;
     let current = null;
     let enabled = false;
     let pending = false;
     let generation = 0;
     let lastPoll = null;
     let idleSince = null;
+    let micActiveSince = null;
     let previous = new Map();
 
     function resetTimer() {
         idleSince = null;
+        micActiveSince = null;
         previous = new Map();
     }
 
@@ -82,7 +85,8 @@
         }
         const next = new Map();
         const measured = new Set();
-        let audioActivity = false;
+        let micActive = false;
+        let speakerActive = false;
         for (const row of stats.values()) {
             if (row.kind !== "audio" || !["media-source", "inbound-rtp"].includes(row.type) ||
                     !Number.isFinite(row.totalAudioEnergy) ||
@@ -97,16 +101,26 @@
                     duration < 0 || energy < 0 || (duration === 0 && energy !== 0)) continue;
             // Fresh stats can contain unchanged counters during silence suppression.
             measured.add(row.type);
-            if (duration > 0 && energy / duration > activityPower) audioActivity = true;
+            if (duration > 0 && energy / duration > activityPower) {
+                if (row.type === "media-source") micActive = true;
+                else speakerActive = true;
+            }
         }
         previous = next;
-        // Audio restarts the clock. A confirmed new message clears the completed reply.
-        if (audioActivity || measured.size !== 2) {
+        if (measured.size !== 2) {
+            idleSince = null;
+            micActiveSince = null;
+            return;
+        }
+        // Ignore isolated mic spikes such as clicks, but wait for a quiet reading before ending Voice.
+        micActiveSince = micActive ? (micActiveSince ?? now) : null;
+        const sustainedMic = micActiveSince !== null && now - micActiveSince >= micConfirmationMs;
+        if (speakerActive || sustainedMic) {
             idleSince = null;
             return;
         }
         idleSince ??= now;
-        if (now - idleSince < idleMs) return;
+        if (micActive || now - idleSince < idleMs) return;
 
         const button = [...document.querySelectorAll(endSelector)].find(node =>
             node.getClientRects().length && !node.disabled &&
