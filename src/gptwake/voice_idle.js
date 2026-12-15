@@ -82,8 +82,7 @@
         }
         const next = new Map();
         const measured = new Set();
-        let userTalking = false;
-        let assistantTalking = false;
+        let audioActivity = false;
         for (const row of stats.values()) {
             if (row.kind !== "audio" || !["media-source", "inbound-rtp"].includes(row.type) ||
                     !Number.isFinite(row.totalAudioEnergy) ||
@@ -93,20 +92,16 @@
             if (!old) continue;
             const duration = row.totalSamplesDuration - old.totalSamplesDuration;
             const energy = row.totalAudioEnergy - old.totalAudioEnergy;
-            if (duration <= 0 || energy < 0 ||
-                    row.timestamp - old.timestamp > maxSampleGapMs) continue;
+            const statsAge = row.timestamp - old.timestamp;
+            if (!Number.isFinite(statsAge) || statsAge <= 0 || statsAge > maxSampleGapMs ||
+                    duration < 0 || energy < 0 || (duration === 0 && energy !== 0)) continue;
+            // Fresh stats can contain unchanged counters during silence suppression.
             measured.add(row.type);
-            if (energy / duration > activityPower) {
-                if (row.type === "media-source") userTalking = true;
-                else assistantTalking = true;
-            }
+            if (duration > 0 && energy / duration > activityPower) audioActivity = true;
         }
         previous = next;
-        if (idleSince !== null && userTalking && !assistantTalking) {
-            // Once the user starts another turn, wait for its reply to finish.
-            turn.finished = false;
-        }
-        if (userTalking || assistantTalking || measured.size !== 2) {
+        // Audio restarts the clock. A confirmed new message clears the completed reply.
+        if (audioActivity || measured.size !== 2) {
             idleSince = null;
             return;
         }
