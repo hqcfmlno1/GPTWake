@@ -1,8 +1,8 @@
 [project]
 name = "gptwake"
-version = "0.3.4"
-description = "Local Hey GPT wake-word detection and optional voice integration"
-readme = "README.md"
+version = "0.3.5"
+description = "Local detection of the Hey GPT wake phrase for ChatGPT Voice"
+readme = "README-PYPI.md"
 license = { text = "MIT" }
 requires-python = ">=3.12"
 dependencies = [
@@ -21,6 +21,12 @@ dependencies = [
     "uvicorn>=0.34",
     "websockets>=13.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/hqcfmlno1/GPTWake"
+Repository = "https://github.com/hqcfmlno1/GPTWake"
+Issues = "https://github.com/hqcfmlno1/GPTWake/issues"
+"Model releases" = "https://github.com/hqcfmlno1/GPTWake/releases"
 
 [project.scripts]
 gptwake = "gptwake.cli:app"
@@ -59,7 +65,7 @@ artifacts = ["src/gptwake/assets/*.pt", "src/gptwake/web/*"]
 [tool.hatch.build.targets.sdist]
 include = [
     "src/gptwake/**",
-    "README.md",
+    "README-PYPI.md",
     "pyproject.toml",
 ]
 artifacts = ["src/gptwake/assets/*.pt", "src/gptwake/web/*"]
